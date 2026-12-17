@@ -2,7 +2,7 @@
 
 Terminal moderno, rápido e bonito para Windows, irmão do [Dog Browser](https://github.com/mtgr18977/DogBrowser).
 
-> Status: planejamento. Ainda não há código.
+> Status: fase 0 (protótipo). Já abre o PowerShell com renderização na GPU, cores, temas e seleção.
 
 ## O que vai ser
 
@@ -15,3 +15,50 @@ Terminal moderno, rápido e bonito para Windows, irmão do [Dog Browser](https:/
 ## Plano
 
 O plano completo está em [docs/PLANO.md](docs/PLANO.md).
+
+## Rodando
+
+Precisa do [Rust](https://rustup.rs) (stable).
+
+```powershell
+cargo run --release
+```
+
+O executável fica em `target/release/dogterm.exe`. O CI também publica o `.exe` pronto como artefato (`DogTerm-windows-x64`).
+
+### Atalhos
+
+| Atalho | Ação |
+| --- | --- |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copiar / colar |
+| Clique direito | Copia a seleção ou, sem seleção, cola |
+| Ctrl+= / Ctrl+- | Aumentar / diminuir a fonte |
+| Shift+PageUp / Shift+PageDown | Rolar o histórico |
+| Roda do mouse | Rolar o histórico |
+
+### Configuração
+
+Arquivo opcional em `%APPDATA%\DogTerm\config.toml`:
+
+```toml
+modo = "sistema"        # sistema, claro ou escuro
+acento = "caramelo"     # caramelo, oceano, floresta, lavanda, cereja, grafite
+fonte = "Cascadia Mono" # padrão: Cascadia Mono, depois Consolas
+tamanho_fonte = 15
+shell = "pwsh.exe"      # padrão: PowerShell 7 se existir, senão Windows PowerShell
+shell_args = ["-NoLogo"]
+historico = 10000
+```
+
+Também dá para testar pela linha de comando: `dogterm --modo claro --acento oceano`.
+
+## Arquitetura
+
+| Arquivo | Papel |
+| --- | --- |
+| `src/main.rs` | Janela (winit), eventos de teclado e mouse |
+| `src/terminal.rs` | ConPTY + emulador VT (`alacritty_terminal`) |
+| `src/renderer.rs` | Desenho na GPU (`wgpu` + `glyphon`) e capturas de tela |
+| `src/input.rs` | Teclas → sequências VT |
+| `src/theme.rs` | Temas e paleta de 256 cores |
+| `src/config.rs` | Configuração TOML |

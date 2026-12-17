@@ -1,0 +1,17 @@
+[package]
+name = "dogterm"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+alacritty_terminal = "0.26.0"
+arboard = "3.7.0"
+env_logger = "0.11.13"
+glyphon = "0.12.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+log = "0.4.35"
+pollster = "1.0.3"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+wgpu = "30"
+winit = "0.30.13"

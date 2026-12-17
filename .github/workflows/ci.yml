@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatação
+        run: cargo fmt --check
+
+      - name: Testes
+        run: cargo test --locked
+
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
+
+      - name: Build (release)
+        run: cargo build --release --locked
+
+      - name: Capturas de tela
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force screenshots | Out-Null
+          $demo = "powershell -NoProfile -Command `"Write-Host 'DogTerm' -ForegroundColor Yellow -NoNewline; Write-Host ' no Windows' -ForegroundColor Green; `$PSVersionTable.PSVersion; Get-ChildItem | Select-Object -First 8; Write-Host 'acentuação: ção ñ 日本語'; Start-Sleep 15`""
+          $temas = @(
+            @{ nome = "1-escuro-caramelo"; modo = "escuro"; acento = "caramelo" },
+            @{ nome = "2-escuro-floresta"; modo = "escuro"; acento = "floresta" },
+            @{ nome = "3-claro-oceano";    modo = "claro";  acento = "oceano" }
+          )
+          foreach ($t in $temas) {
+            $png = Join-Path $PWD "screenshots/$($t.nome).png"
+            $p = Start-Process -FilePath target/release/dogterm.exe -PassThru -Wait `
+              -ArgumentList @("--modo", $t.modo, "--acento", $t.acento, "--delay", "6000", "--screenshot", "`"$png`"", "--command", "`"$demo`"")
+            Write-Host "$($t.nome): código de saída $($p.ExitCode)"
+            if (Test-Path $png) {
+              Write-Host "::group::$($t.nome).png (base64)"
+              [Convert]::ToBase64String([IO.File]::ReadAllBytes($png))
+              Write-Host "::endgroup::"
+            } else {
+              Write-Host "::warning::captura $($t.nome) não foi gerada"
+            }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DogTerm-screenshots
+          path: screenshots/
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DogTerm-windows-x64
+          path: target/release/dogterm.exe
