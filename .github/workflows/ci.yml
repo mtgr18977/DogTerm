@@ -23,9 +23,6 @@ jobs:
       - name: Testes
         run: cargo test --locked
 
-      - name: Clippy
-        run: cargo clippy --locked -- -D warnings
-
       - name: Build (release)
         run: cargo build --release --locked
 
@@ -54,12 +51,18 @@ jobs:
           }
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: DogTerm-screenshots
           path: screenshots/
           if-no-files-found: warn
 
+      - name: Clippy
+        if: always()
+        run: cargo clippy --locked -- -D warnings
+
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: DogTerm-windows-x64
           path: target/release/dogterm.exe
