@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force screenshots | Out-Null
-          $demo = "powershell -NoProfile -Command Get-Date; $PSVersionTable.PSVersion; Get-ChildItem; Start-Sleep 15".Replace('$PSVersionTable', '`$PSVersionTable')
+          $demo = 'powershell -NoProfile -Command Get-Date; Get-ChildItem; Start-Sleep 15'
           $temas = @(
             @{ nome = "1-escuro-caramelo"; modo = "escuro"; acento = "caramelo"; cmd = $demo },
             @{ nome = "2-escuro-floresta"; modo = "escuro"; acento = "floresta"; cmd = "echo DogTerm via cmd & ver & dir /b & ping -n 15 127.0.0.1 >nul" },
