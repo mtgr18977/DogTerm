@@ -292,6 +292,10 @@ impl Renderer {
         self.rows.clear();
     }
 
+    pub fn font_family(&self) -> &str {
+        &self.family
+    }
+
     pub fn set_scale(&mut self, scale: f32) {
         self.scale = scale;
         self.measure_cell();

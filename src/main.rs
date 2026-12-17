@@ -191,6 +191,25 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         };
         let term = state.session.term.lock();
+        // Texto da tela ao lado da imagem: ajuda a separar erro de PTY de erro de desenho.
+        let mut text = String::new();
+        let mut last_line = None;
+        for cell in term.grid().display_iter() {
+            if last_line.is_some_and(|l| l != cell.point.line) {
+                text.push('\n');
+            }
+            last_line = Some(cell.point.line);
+            text.push(cell.c);
+        }
+        let info = format!(
+            "GPU: {}\nfonte: {}\ncelula: {}x{}\n\n{}",
+            state.renderer.adapter_info,
+            state.renderer.font_family(),
+            state.renderer.cell_width,
+            state.renderer.cell_height,
+            text
+        );
+        let _ = std::fs::write(path.with_extension("txt"), info);
         match state.renderer.screenshot(&*term, &state.theme, &path) {
             Ok(()) => println!(
                 "captura salva em {} (GPU: {})",

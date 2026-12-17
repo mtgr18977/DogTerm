@@ -32,15 +32,19 @@ jobs:
           New-Item -ItemType Directory -Force screenshots | Out-Null
           $demo = "powershell -NoProfile -Command `"Write-Host 'DogTerm' -ForegroundColor Yellow -NoNewline; Write-Host ' no Windows' -ForegroundColor Green; `$PSVersionTable.PSVersion; Get-ChildItem | Select-Object -First 8; Write-Host 'acentuação: ção ñ 日本語'; Start-Sleep 15`""
           $temas = @(
-            @{ nome = "1-escuro-caramelo"; modo = "escuro"; acento = "caramelo" },
-            @{ nome = "2-escuro-floresta"; modo = "escuro"; acento = "floresta" },
-            @{ nome = "3-claro-oceano";    modo = "claro";  acento = "oceano" }
+            @{ nome = "1-escuro-caramelo"; modo = "escuro"; acento = "caramelo"; cmd = $demo },
+            @{ nome = "2-escuro-floresta"; modo = "escuro"; acento = "floresta"; cmd = "echo DogTerm via cmd & ver & dir /b & ping -n 15 127.0.0.1 >nul" },
+            @{ nome = "3-claro-oceano";    modo = "claro";  acento = "oceano";   cmd = "" }
           )
           foreach ($t in $temas) {
             $png = Join-Path $PWD "screenshots/$($t.nome).png"
+            $argv = @("--modo", $t.modo, "--acento", $t.acento, "--delay", "8000", "--screenshot", "`"$png`"")
+            if ($t.cmd) { $argv += @("--command", "`"$($t.cmd)`"") }
             $p = Start-Process -FilePath target/release/dogterm.exe -PassThru -Wait `
-              -ArgumentList @("--modo", $t.modo, "--acento", $t.acento, "--delay", "6000", "--screenshot", "`"$png`"", "--command", "`"$demo`"")
+              -ArgumentList $argv
             Write-Host "$($t.nome): código de saída $($p.ExitCode)"
+            $txt = [IO.Path]::ChangeExtension($png, "txt")
+            if (Test-Path $txt) { Write-Host "::group::$($t.nome).txt"; Get-Content $txt; Write-Host "::endgroup::" }
             if (Test-Path $png) {
               Write-Host "::group::$($t.nome).png (base64)"
               [Convert]::ToBase64String([IO.File]::ReadAllBytes($png))
