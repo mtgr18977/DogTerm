@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force screenshots | Out-Null
-          $demo = "powershell -NoProfile -Command `"Write-Host 'DogTerm' -ForegroundColor Yellow -NoNewline; Write-Host ' no Windows' -ForegroundColor Green; `$PSVersionTable.PSVersion; Get-ChildItem | Select-Object -First 8; Write-Host 'acentuação: ção ñ 日本語'; Start-Sleep 15`""
+          $demo = "powershell -NoProfile -Command Get-Date; $PSVersionTable.PSVersion; Get-ChildItem; Start-Sleep 15".Replace('$PSVersionTable', '`$PSVersionTable')
           $temas = @(
             @{ nome = "1-escuro-caramelo"; modo = "escuro"; acento = "caramelo"; cmd = $demo },
             @{ nome = "2-escuro-floresta"; modo = "escuro"; acento = "floresta"; cmd = "echo DogTerm via cmd & ver & dir /b & ping -n 15 127.0.0.1 >nul" },
