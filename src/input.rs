@@ -30,7 +30,24 @@ fn tilde_key(code: u8, mods: ModifiersState) -> Vec<u8> {
 
 /// Devolve os bytes a enviar, ou `None` se a tecla não gera entrada.
 pub fn key_to_bytes(event: &KeyEvent, mods: ModifiersState, app_cursor: bool) -> Option<Vec<u8>> {
-    if let Key::Named(named) = &event.logical_key {
+    translate(&event.logical_key, event.text.as_deref(), mods, app_cursor)
+}
+
+/// Lógica de `key_to_bytes`, separada para poder ser testada.
+pub fn translate(
+    key: &Key,
+    text: Option<&str>,
+    mods: ModifiersState,
+    app_cursor: bool,
+) -> Option<Vec<u8>> {
+    // Tecla morta (´ ` ~ ^ ¨ no ABNT2 e ' " no US-Internacional) seguida de espaço:
+    // o Windows entrega o acento como texto de uma tecla "Espaço".
+    if let (Key::Named(NamedKey::Space), Some(t)) = (key, text) {
+        if !mods.control_key() && t != " " && !t.is_empty() && !t.chars().any(char::is_control) {
+            return Some(t.as_bytes().to_vec());
+        }
+    }
+    if let Key::Named(named) = key {
         let bytes = match named {
             NamedKey::Enter => b"\r".to_vec(),
             NamedKey::Backspace => {
@@ -82,7 +99,7 @@ pub fn key_to_bytes(event: &KeyEvent, mods: ModifiersState, app_cursor: bool) ->
         return Some(with_alt(bytes, mods, named));
     }
 
-    if let Key::Character(s) = &event.logical_key {
+    if let Key::Character(s) = key {
         if mods.control_key() && !mods.alt_key() {
             let mut chars = s.chars();
             if let (Some(c), None) = (chars.next(), chars.next()) {
@@ -92,11 +109,7 @@ pub fn key_to_bytes(event: &KeyEvent, mods: ModifiersState, app_cursor: bool) ->
             }
         }
         // AltGr no Windows chega como Ctrl+Alt: usa o texto já composto.
-        let text = event
-            .text
-            .as_ref()
-            .map(|t| t.as_str())
-            .unwrap_or(s.as_str());
+        let text = text.unwrap_or(s.as_str());
         let mut bytes = text.as_bytes().to_vec();
         if mods.alt_key() && !mods.control_key() {
             bytes.insert(0, 0x1b);
@@ -166,6 +179,47 @@ mod tests {
         assert_eq!(
             cursor_key('C', ModifiersState::CONTROL, false),
             b"\x1b[1;5C"
+        );
+    }
+
+    #[test]
+    fn dead_key_then_space_keeps_the_accent() {
+        let none = ModifiersState::empty();
+        let space = Key::Named(NamedKey::Space);
+        assert_eq!(
+            translate(&space, Some("~"), none, false),
+            Some(b"~".to_vec())
+        );
+        assert_eq!(
+            translate(&space, Some(" "), none, false),
+            Some(b" ".to_vec())
+        );
+        assert_eq!(translate(&space, None, none, false), Some(b" ".to_vec()));
+    }
+
+    #[test]
+    fn characters_use_composed_text() {
+        let none = ModifiersState::empty();
+        let a = Key::Character("a".into());
+        assert_eq!(
+            translate(&a, Some("á"), none, false),
+            Some("á".as_bytes().to_vec())
+        );
+        assert_eq!(translate(&a, Some("~a"), none, false), Some(b"~a".to_vec()));
+        assert_eq!(
+            translate(
+                &Key::Character("c".into()),
+                Some("c"),
+                ModifiersState::CONTROL,
+                false
+            ),
+            Some(vec![3])
+        );
+        // AltGr (Ctrl+Alt no Windows) usa o texto composto.
+        let altgr = ModifiersState::CONTROL | ModifiersState::ALT;
+        assert_eq!(
+            translate(&Key::Character("q".into()), Some("/"), altgr, false),
+            Some(b"/".to_vec())
         );
     }
 
