@@ -18,6 +18,8 @@ pub struct Config {
     pub shell: Option<String>,
     pub shell_args: Vec<String>,
     pub historico: usize,
+    /// Reabrir as farejadas da última vez ao iniciar.
+    pub restaurar: bool,
 }
 
 impl Default for Config {
@@ -30,6 +32,7 @@ impl Default for Config {
             shell: None,
             shell_args: Vec::new(),
             historico: 10_000,
+            restaurar: true,
         }
     }
 }
@@ -43,6 +46,11 @@ impl Config {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
         Some(base.join("dogterm").join("config.toml"))
+    }
+
+    /// Onde a árvore de farejadas é salva entre execuções.
+    pub fn farejadas_path() -> Option<PathBuf> {
+        Some(Self::path()?.with_file_name("farejadas.toml"))
     }
 
     pub fn load() -> Self {

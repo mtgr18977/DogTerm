@@ -4,11 +4,14 @@
 #![allow(clippy::collapsible_if)]
 
 mod config;
+mod farejadas;
 mod input;
+mod osc;
 mod renderer;
 mod terminal;
 mod theme;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,7 +30,8 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 use config::Config;
-use renderer::{Renderer, viewport_to_point};
+use farejadas::{NodeId, Tree};
+use renderer::{Renderer, Sidebar, viewport_to_point};
 use terminal::{Session, UserEvent};
 use theme::Theme;
 
@@ -38,6 +42,7 @@ struct Args {
     delay_ms: u64,
     mode: Option<String>,
     accent: Option<String>,
+    demo_farejadas: bool,
 }
 
 fn parse_args() -> Args {
@@ -53,13 +58,14 @@ fn parse_args() -> Args {
             "--delay" => args.delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(2500),
             "--modo" | "--mode" => args.mode = it.next(),
             "--acento" | "--accent" => args.accent = it.next(),
+            "--demo-farejadas" => args.demo_farejadas = true,
             "--version" | "-V" => {
                 println!("DogTerm {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "--help" | "-h" => {
                 println!(
-                    "DogTerm {}\n\nUso: dogterm [--command \"cmd\"] [--modo claro|escuro] [--acento caramelo|oceano|floresta|lavanda|cereja|grafite]\n             [--screenshot arquivo.png [--delay ms]]",
+                    "DogTerm {}\n\nUso: dogterm [--command \"cmd\"] [--modo claro|escuro] [--acento caramelo|oceano|floresta|lavanda|cereja|grafite]\n             [--screenshot arquivo.png [--delay ms] [--demo-farejadas]]",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -82,11 +88,38 @@ fn command_for(cmd: &str) -> (String, Vec<String>) {
 struct State {
     window: Arc<Window>,
     renderer: Renderer,
-    session: Session,
+    tree: Tree,
+    sessions: HashMap<NodeId, Session>,
     theme: Theme,
     focused: bool,
     selecting: bool,
     mouse: (f64, f64),
+}
+
+impl State {
+    fn active(&self) -> Option<&Session> {
+        self.tree.active.and_then(|id| self.sessions.get(&id))
+    }
+
+    fn resize_all(&mut self) {
+        let grid = self.renderer.grid_size();
+        for s in self.sessions.values_mut() {
+            s.resize(grid);
+        }
+        self.window.request_redraw();
+    }
+
+    fn update_title(&self) {
+        let label = self
+            .tree
+            .active
+            .and_then(|id| self.tree.get(id))
+            .map(|n| n.label());
+        match label {
+            Some(l) => self.window.set_title(&format!("{l} — DogTerm")),
+            None => self.window.set_title("DogTerm"),
+        }
+    }
 }
 
 struct App {
@@ -100,15 +133,52 @@ struct App {
 }
 
 impl App {
-    fn theme_for(&self, system: Option<winit::window::Theme>) -> Theme {
-        self.config.theme(system)
+    fn saves_tree(&self) -> bool {
+        self.args.screenshot.is_none() && self.args.command.is_none() && self.config.restaurar
+    }
+
+    /// Abre uma farejada nova (filha de `parent`, ou raiz) e a torna ativa.
+    fn open(
+        &mut self,
+        parent: Option<NodeId>,
+        cwd: Option<PathBuf>,
+        command: Option<(String, Vec<String>)>,
+    ) {
+        let Some(state) = &mut self.state else { return };
+        let id = state.tree.add(parent, cwd.clone());
+        let grid = state.renderer.grid_size();
+        match Session::spawn(&self.config, id, grid, self.proxy.clone(), command, cwd) {
+            Ok(session) => {
+                state.sessions.insert(id, session);
+            }
+            Err(e) => {
+                log::error!("não consegui abrir o shell: {e}");
+                state.tree.remove(id);
+            }
+        }
+        state.update_title();
+        state.window.request_redraw();
+    }
+
+    fn close(&mut self, id: NodeId, event_loop: &ActiveEventLoop) {
+        let Some(state) = &mut self.state else { return };
+        state.sessions.remove(&id);
+        state.tree.remove(id);
+        if state.tree.is_empty() {
+            if self.args.screenshot.is_none() {
+                event_loop.exit();
+            }
+            return;
+        }
+        state.update_title();
+        state.window.request_redraw();
     }
 
     fn copy_selection(&mut self) -> bool {
-        let Some(state) = &self.state else {
+        let Some(session) = self.state.as_ref().and_then(|s| s.active()) else {
             return false;
         };
-        let text = state.session.term.lock().selection_to_string();
+        let text = session.term.lock().selection_to_string();
         match (text, self.clipboard.as_mut()) {
             (Some(text), Some(cb)) if !text.is_empty() => {
                 let _ = cb.set_text(text);
@@ -122,14 +192,94 @@ impl App {
         let Some(text) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) else {
             return;
         };
-        let Some(state) = &self.state else { return };
-        let bracketed = state
-            .session
+        let Some(session) = self.state.as_ref().and_then(|s| s.active()) else {
+            return;
+        };
+        let bracketed = session
             .term
             .lock()
             .mode()
             .contains(TermMode::BRACKETED_PASTE);
-        state.session.write(input::paste_bytes(&text, bracketed));
+        session.write(input::paste_bytes(&text, bracketed));
+    }
+
+    fn save_tree(&self) {
+        let (Some(state), Some(path)) = (&self.state, Config::farejadas_path()) else {
+            return;
+        };
+        if self.saves_tree() && !state.tree.is_empty() {
+            if let Err(e) = state.tree.save(&path) {
+                log::warn!("não consegui salvar as farejadas: {e}");
+            }
+        }
+    }
+
+    /// Atalhos do DogTerm. Devolve `true` se a tecla foi usada.
+    fn shortcut(&mut self, key: &Key, event_loop: &ActiveEventLoop) -> bool {
+        let mods = self.modifiers;
+        if mods.control_key() && !mods.alt_key() {
+            if let Key::Named(NamedKey::Tab) = key {
+                if let Some(state) = &mut self.state {
+                    state.tree.cycle(if mods.shift_key() { -1 } else { 1 });
+                    state.update_title();
+                    state.window.request_redraw();
+                }
+                return true;
+            }
+        }
+        let ctrl_shift = mods.control_key() && mods.shift_key() && !mods.alt_key();
+        if !ctrl_shift {
+            return false;
+        }
+        let Key::Character(c) = key else { return false };
+        let active = self.state.as_ref().and_then(|s| s.tree.active);
+        let active_cwd = active.and_then(|id| self.state.as_ref()?.tree.get(id)?.cwd.clone());
+        match c.to_lowercase().as_str() {
+            "c" => {
+                self.copy_selection();
+            }
+            "v" => self.paste(),
+            "t" => self.open(active, active_cwd, None),
+            "n" => self.open(None, active_cwd, None),
+            "w" => {
+                if let Some(id) = active {
+                    self.close(id, event_loop);
+                }
+            }
+            "b" => {
+                if let Some(state) = &mut self.state {
+                    state.renderer.sidebar_visible = !state.renderer.sidebar_visible;
+                    state.resize_all();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Árvore de exemplo para as capturas do CI.
+    fn open_demo(&mut self) {
+        let base = std::env::current_dir().ok();
+        let Some(root) = self.state.as_ref().and_then(|s| s.tree.active) else {
+            return;
+        };
+        self.open(Some(root), base.as_ref().map(|b| b.join("src")), None);
+        let child = self.state.as_ref().and_then(|s| s.tree.active);
+        self.open(child, base.as_ref().map(|b| b.join("docs")), None);
+        let parent_dir = base
+            .as_ref()
+            .and_then(|b| b.parent().map(|p| p.to_path_buf()));
+        self.open(None, parent_dir, None);
+        if let Some(state) = &mut self.state {
+            state.tree.active = Some(root);
+            state.update_title();
+        }
+    }
+
+    fn with_active<R>(&self, f: impl FnOnce(&State, &Session) -> R) -> Option<R> {
+        let state = self.state.as_ref()?;
+        let session = state.active()?;
+        Some(f(state, session))
     }
 }
 
@@ -140,10 +290,10 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let attrs = Window::default_attributes()
             .with_title("DogTerm")
-            .with_inner_size(LogicalSize::new(960.0, 600.0))
-            .with_min_inner_size(LogicalSize::new(320.0, 200.0));
+            .with_inner_size(LogicalSize::new(1100.0, 640.0))
+            .with_min_inner_size(LogicalSize::new(480.0, 240.0));
         let window = Arc::new(event_loop.create_window(attrs).expect("criar janela"));
-        let theme = self.theme_for(window.theme());
+        let theme = self.config.theme(window.theme());
         window.set_theme(Some(match theme.mode {
             theme::Mode::Dark => winit::window::Theme::Dark,
             theme::Mode::Light => winit::window::Theme::Light,
@@ -155,14 +305,53 @@ impl ApplicationHandler<UserEvent> for App {
             self.config.fonte.as_deref(),
             self.config.tamanho_fonte,
         ));
-        let command = self.args.command.as_deref().map(command_for);
-        let session = Session::spawn(
-            &self.config,
-            renderer.grid_size(),
-            self.proxy.clone(),
-            command,
-        )
-        .expect("iniciar o shell");
+        self.state = Some(State {
+            window: window.clone(),
+            renderer,
+            tree: Tree::default(),
+            sessions: HashMap::new(),
+            theme,
+            focused: true,
+            selecting: false,
+            mouse: (0.0, 0.0),
+        });
+
+        // Reabre as farejadas da última vez, cada uma na sua pasta.
+        let saved = Config::farejadas_path()
+            .filter(|_| self.saves_tree())
+            .and_then(|p| Tree::load(&p))
+            .filter(|t| !t.is_empty());
+        if let Some(saved) = saved {
+            let state = self.state.as_mut().expect("estado criado acima");
+            let grid = state.renderer.grid_size();
+            state.tree = saved;
+            for node in state.tree.nodes.clone() {
+                let spawned = Session::spawn(
+                    &self.config,
+                    node.id,
+                    grid,
+                    self.proxy.clone(),
+                    None,
+                    node.cwd.clone(),
+                );
+                match spawned {
+                    Ok(s) => {
+                        state.sessions.insert(node.id, s);
+                    }
+                    Err(e) => {
+                        log::warn!("não consegui reabrir a farejada {}: {e}", node.id);
+                        state.tree.remove(node.id);
+                    }
+                }
+            }
+        }
+        if self.state.as_ref().is_none_or(|s| s.tree.is_empty()) {
+            let command = self.args.command.as_deref().map(command_for);
+            self.open(None, None, command);
+        }
+        if self.args.demo_farejadas {
+            self.open_demo();
+        }
 
         if let Some(path) = &self.args.screenshot {
             log::info!("captura em {} ms -> {}", self.args.delay_ms, path.display());
@@ -170,17 +359,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.started + Duration::from_millis(self.args.delay_ms),
             ));
         }
-
+        if let Some(state) = &self.state {
+            state.update_title();
+        }
         window.request_redraw();
-        self.state = Some(State {
-            window,
-            renderer,
-            session,
-            theme,
-            focused: true,
-            selecting: false,
-            mouse: (0.0, 0.0),
-        });
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
@@ -190,7 +372,11 @@ impl ApplicationHandler<UserEvent> for App {
         let (Some(path), Some(state)) = (self.args.screenshot.clone(), self.state.as_mut()) else {
             return;
         };
-        let term = state.session.term.lock();
+        let rows = state.tree.rows();
+        let Some(session) = state.tree.active.and_then(|id| state.sessions.get(&id)) else {
+            return;
+        };
+        let term = session.term.lock();
         // Texto da tela ao lado da imagem: ajuda a separar erro de PTY de erro de desenho.
         let mut text = String::new();
         let mut last_line = None;
@@ -201,16 +387,25 @@ impl ApplicationHandler<UserEvent> for App {
             last_line = Some(cell.point.line);
             text.push(cell.c);
         }
+        let tree: Vec<String> = rows
+            .iter()
+            .map(|r| format!("{}{}", "  ".repeat(r.depth), r.label))
+            .collect();
         let info = format!(
-            "GPU: {}\nfonte: {}\ncelula: {}x{}\n\n{}",
+            "GPU: {}\nfonte: {}\ncelula: {}x{}\nfarejadas:\n{}\n\n{}",
             state.renderer.adapter_info,
             state.renderer.font_family(),
             state.renderer.cell_width,
             state.renderer.cell_height,
+            tree.join("\n"),
             text
         );
         let _ = std::fs::write(path.with_extension("txt"), info);
-        match state.renderer.screenshot(&*term, &state.theme, &path) {
+        let sidebar = Sidebar { rows: &rows };
+        match state
+            .renderer
+            .screenshot(&*term, &state.theme, &sidebar, &path)
+        {
             Ok(()) => println!(
                 "captura salva em {} (GPU: {})",
                 path.display(),
@@ -223,81 +418,116 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        let UserEvent::Term(event) = event;
         let Some(state) = &mut self.state else { return };
+        let (id, event) = match event {
+            UserEvent::Cwd(id, path) => {
+                if let Some(node) = state.tree.get_mut(id) {
+                    node.cwd = Some(path);
+                }
+                state.update_title();
+                state.window.request_redraw();
+                return;
+            }
+            UserEvent::Term(id, event) => (id, event),
+        };
+        let is_active = state.tree.active == Some(id);
         match event {
             TermEvent::Wakeup | TermEvent::MouseCursorDirty | TermEvent::CursorBlinkingChange => {
-                state.window.request_redraw()
-            }
-            TermEvent::Title(title) => state.window.set_title(&format!("{title} — DogTerm")),
-            TermEvent::ResetTitle => state.window.set_title("DogTerm"),
-            TermEvent::PtyWrite(text) => state.session.write(text.into_bytes()),
-            TermEvent::ClipboardStore(_, text) => {
-                if let Some(cb) = self.clipboard.as_mut() {
-                    let _ = cb.set_text(text);
+                if is_active {
+                    state.window.request_redraw()
                 }
             }
-            TermEvent::ClipboardLoad(_, format) => {
-                if let Some(text) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) {
-                    state.session.write(format(&text).into_bytes());
+            TermEvent::Title(title) => {
+                if let Some(node) = state.tree.get_mut(id) {
+                    node.title = Some(title);
                 }
+                state.update_title();
+                state.window.request_redraw();
             }
-            TermEvent::ColorRequest(index, format) => {
-                let t = &state.theme;
-                let c = match index {
-                    256 => t.foreground,
-                    257 => t.background,
-                    258 => t.cursor,
-                    i if i < 256 => t.palette[i],
-                    _ => t.foreground,
-                };
-                state.session.write(
-                    format(AnsiRgb {
-                        r: c.r,
-                        g: c.g,
-                        b: c.b,
-                    })
-                    .into_bytes(),
-                );
-            }
-            TermEvent::TextAreaSizeRequest(format) => {
-                let g = state.renderer.grid_size();
-                let size = WindowSize {
-                    num_lines: g.lines as u16,
-                    num_cols: g.columns as u16,
-                    cell_width: g.cell_width as u16,
-                    cell_height: g.cell_height as u16,
-                };
-                state.session.write(format(size).into_bytes());
+            TermEvent::ResetTitle => {
+                if let Some(node) = state.tree.get_mut(id) {
+                    node.title = None;
+                }
+                state.update_title();
+                state.window.request_redraw();
             }
             TermEvent::Exit | TermEvent::ChildExit(_) => {
                 if self.args.screenshot.is_none() {
-                    event_loop.exit();
+                    self.close(id, event_loop);
                 }
             }
             TermEvent::Bell => {}
+            other => {
+                let Some(session) = state.sessions.get(&id) else {
+                    return;
+                };
+                match other {
+                    TermEvent::PtyWrite(text) => session.write(text.into_bytes()),
+                    TermEvent::ClipboardStore(_, text) => {
+                        if let Some(cb) = self.clipboard.as_mut() {
+                            let _ = cb.set_text(text);
+                        }
+                    }
+                    TermEvent::ClipboardLoad(_, format) => {
+                        if let Some(text) =
+                            self.clipboard.as_mut().and_then(|cb| cb.get_text().ok())
+                        {
+                            session.write(format(&text).into_bytes());
+                        }
+                    }
+                    TermEvent::ColorRequest(index, format) => {
+                        let t = &state.theme;
+                        let c = match index {
+                            256 => t.foreground,
+                            257 => t.background,
+                            258 => t.cursor,
+                            i if i < 256 => t.palette[i],
+                            _ => t.foreground,
+                        };
+                        session.write(
+                            format(AnsiRgb {
+                                r: c.r,
+                                g: c.g,
+                                b: c.b,
+                            })
+                            .into_bytes(),
+                        );
+                    }
+                    TermEvent::TextAreaSizeRequest(format) => {
+                        let g = state.renderer.grid_size();
+                        let size = WindowSize {
+                            num_lines: g.lines as u16,
+                            num_cols: g.columns as u16,
+                            cell_width: g.cell_width as u16,
+                            cell_height: g.cell_height as u16,
+                        };
+                        session.write(format(size).into_bytes());
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                self.save_tree();
+                event_loop.exit();
+            }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::Resized(size) => {
                 let Some(state) = &mut self.state else { return };
                 state.renderer.resize(size.width, size.height);
-                let grid = state.renderer.grid_size();
-                state.session.resize(grid);
-                state.window.request_redraw();
+                state.resize_all();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let Some(state) = &mut self.state else { return };
                 state.renderer.set_scale(scale_factor as f32);
-                let grid = state.renderer.grid_size();
-                state.session.resize(grid);
+                state.resize_all();
             }
             WindowEvent::ThemeChanged(system) => {
-                let theme = self.theme_for(Some(system));
+                let theme = self.config.theme(Some(system));
                 if let Some(state) = &mut self.state {
                     state.theme = theme;
                     state.window.request_redraw();
@@ -311,28 +541,21 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::RedrawRequested => {
                 let Some(state) = &mut self.state else { return };
-                let term = state.session.term.lock();
-                state.renderer.render(&*term, &state.theme, state.focused);
+                let rows = state.tree.rows();
+                let Some(session) = state.tree.active.and_then(|id| state.sessions.get(&id)) else {
+                    return;
+                };
+                let term = session.term.lock();
+                let sidebar = Sidebar { rows: &rows };
+                state
+                    .renderer
+                    .render(&*term, &state.theme, state.focused, &sidebar);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let mods = self.modifiers;
-                let ctrl_shift = mods.control_key() && mods.shift_key();
-                if ctrl_shift {
-                    if let Key::Character(c) = &event.logical_key {
-                        match c.to_lowercase().as_str() {
-                            "c" => {
-                                self.copy_selection();
-                                return;
-                            }
-                            "v" => {
-                                self.paste();
-                                return;
-                            }
-                            _ => {}
-                        }
-                    }
+                if self.shortcut(&event.logical_key, event_loop) {
+                    return;
                 }
-                let Some(state) = &mut self.state else { return };
+                let mods = self.modifiers;
                 if mods.control_key() && !mods.shift_key() {
                     if let Key::Character(c) = &event.logical_key {
                         let delta = match c.as_str() {
@@ -340,80 +563,81 @@ impl ApplicationHandler<UserEvent> for App {
                             "-" => Some(-1.0),
                             _ => None,
                         };
-                        if let Some(d) = delta {
+                        if let (Some(d), Some(state)) = (delta, self.state.as_mut()) {
                             state.renderer.change_font_size(d);
-                            let grid = state.renderer.grid_size();
-                            state.session.resize(grid);
-                            state.window.request_redraw();
+                            state.resize_all();
                             return;
                         }
                     }
                 }
-                if mods.shift_key() && !mods.control_key() {
-                    let scroll = match event.logical_key {
-                        Key::Named(NamedKey::PageUp) => Some(Scroll::PageUp),
-                        Key::Named(NamedKey::PageDown) => Some(Scroll::PageDown),
-                        _ => None,
-                    };
-                    if let Some(s) = scroll {
-                        state.session.term.lock().scroll_display(s);
-                        state.window.request_redraw();
-                        return;
+                self.with_active(|state, session| {
+                    if mods.shift_key() && !mods.control_key() {
+                        let scroll = match event.logical_key {
+                            Key::Named(NamedKey::PageUp) => Some(Scroll::PageUp),
+                            Key::Named(NamedKey::PageDown) => Some(Scroll::PageDown),
+                            _ => None,
+                        };
+                        if let Some(s) = scroll {
+                            session.term.lock().scroll_display(s);
+                            state.window.request_redraw();
+                            return;
+                        }
                     }
-                }
-                let app_cursor = state
-                    .session
-                    .term
-                    .lock()
-                    .mode()
-                    .contains(TermMode::APP_CURSOR);
-                if let Some(bytes) = input::key_to_bytes(&event, mods, app_cursor) {
-                    {
-                        let mut term = state.session.term.lock();
-                        term.scroll_display(Scroll::Bottom);
-                        term.selection = None;
+                    let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
+                    if let Some(bytes) = input::key_to_bytes(&event, mods, app_cursor) {
+                        {
+                            let mut term = session.term.lock();
+                            term.scroll_display(Scroll::Bottom);
+                            term.selection = None;
+                        }
+                        session.write(bytes);
                     }
-                    state.session.write(bytes);
-                }
+                });
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let Some(state) = &mut self.state else { return };
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => (y * 3.0) as i32,
-                    MouseScrollDelta::PixelDelta(p) => {
-                        (p.y / state.renderer.cell_height as f64) as i32
+                self.with_active(|state, session| {
+                    if state.renderer.in_sidebar(state.mouse.0) {
+                        return;
                     }
-                };
-                if lines == 0 {
-                    return;
-                }
-                let mut term = state.session.term.lock();
-                if term.mode().contains(TermMode::ALT_SCREEN)
-                    && term.mode().contains(TermMode::ALTERNATE_SCROLL)
-                {
-                    let seq: &[u8] = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
-                    let bytes = seq.repeat(lines.unsigned_abs() as usize);
-                    drop(term);
-                    state.session.write(bytes);
-                } else {
-                    term.scroll_display(Scroll::Delta(lines));
-                    drop(term);
-                    state.window.request_redraw();
-                }
+                    let lines = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => (y * 3.0) as i32,
+                        MouseScrollDelta::PixelDelta(p) => {
+                            (p.y / state.renderer.cell_height as f64) as i32
+                        }
+                    };
+                    if lines == 0 {
+                        return;
+                    }
+                    let mut term = session.term.lock();
+                    if term.mode().contains(TermMode::ALT_SCREEN)
+                        && term.mode().contains(TermMode::ALTERNATE_SCROLL)
+                    {
+                        let seq: &[u8] = if lines > 0 { b"\x1bOA" } else { b"\x1bOB" };
+                        let bytes = seq.repeat(lines.unsigned_abs() as usize);
+                        drop(term);
+                        session.write(bytes);
+                    } else {
+                        term.scroll_display(Scroll::Delta(lines));
+                        drop(term);
+                        state.window.request_redraw();
+                    }
+                });
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let Some(state) = &mut self.state else { return };
                 state.mouse = (position.x, position.y);
                 if state.selecting {
-                    let (row, col, right) = state.renderer.cell_at(position.x, position.y);
-                    let mut term = state.session.term.lock();
-                    let offset = term.grid().display_offset();
-                    let point = viewport_to_point(row, col, offset);
-                    if let Some(sel) = term.selection.as_mut() {
-                        sel.update(point, if right { Side::Right } else { Side::Left });
-                    }
-                    drop(term);
-                    state.window.request_redraw();
+                    self.with_active(|state, session| {
+                        let (row, col, right) = state.renderer.cell_at(position.x, position.y);
+                        let mut term = session.term.lock();
+                        let offset = term.grid().display_offset();
+                        let point = viewport_to_point(row, col, offset);
+                        if let Some(sel) = term.selection.as_mut() {
+                            sel.update(point, if right { Side::Right } else { Side::Left });
+                        }
+                        drop(term);
+                        state.window.request_redraw();
+                    });
                 }
             }
             WindowEvent::MouseInput {
@@ -423,28 +647,64 @@ impl ApplicationHandler<UserEvent> for App {
             } => match (button, button_state) {
                 (MouseButton::Left, ElementState::Pressed) => {
                     let Some(state) = &mut self.state else { return };
-                    let (row, col, right) = state.renderer.cell_at(state.mouse.0, state.mouse.1);
-                    let mut term = state.session.term.lock();
-                    let offset = term.grid().display_offset();
-                    let point = viewport_to_point(row, col, offset);
-                    let side = if right { Side::Right } else { Side::Left };
-                    term.selection = Some(Selection::new(SelectionType::Simple, point, side));
-                    drop(term);
-                    state.selecting = true;
-                    state.window.request_redraw();
+                    let (x, y) = state.mouse;
+                    if state.renderer.in_sidebar(x) {
+                        let rows = state.tree.rows();
+                        if let Some(row) = state
+                            .renderer
+                            .sidebar_row_at(x, y)
+                            .and_then(|i| rows.get(i))
+                        {
+                            state.tree.active = Some(row.id);
+                            state.update_title();
+                            state.window.request_redraw();
+                        }
+                        return;
+                    }
+                    let started = self.with_active(|state, session| {
+                        let (row, col, right) = state.renderer.cell_at(x, y);
+                        let mut term = session.term.lock();
+                        let offset = term.grid().display_offset();
+                        let point = viewport_to_point(row, col, offset);
+                        let side = if right { Side::Right } else { Side::Left };
+                        term.selection = Some(Selection::new(SelectionType::Simple, point, side));
+                        drop(term);
+                        state.window.request_redraw();
+                    });
+                    if let (Some(()), Some(state)) = (started, self.state.as_mut()) {
+                        state.selecting = true;
+                    }
                 }
                 (MouseButton::Left, ElementState::Released) => {
                     if let Some(state) = &mut self.state {
                         state.selecting = false;
                     }
                 }
+                (MouseButton::Middle, ElementState::Pressed) => {
+                    // Clique do meio numa farejada fecha ela, como numa aba.
+                    let target = self.state.as_ref().and_then(|s| {
+                        let rows = s.tree.rows();
+                        let i = s.renderer.sidebar_row_at(s.mouse.0, s.mouse.1)?;
+                        rows.get(i).map(|r| r.id)
+                    });
+                    if let Some(id) = target {
+                        self.close(id, event_loop);
+                    }
+                }
                 (MouseButton::Right, ElementState::Pressed) => {
+                    if self
+                        .state
+                        .as_ref()
+                        .is_some_and(|s| s.renderer.in_sidebar(s.mouse.0))
+                    {
+                        return;
+                    }
                     // Como no Windows Terminal: copia se houver seleção, senão cola.
                     if self.copy_selection() {
-                        if let Some(state) = &mut self.state {
-                            state.session.term.lock().selection = None;
+                        self.with_active(|state, session| {
+                            session.term.lock().selection = None;
                             state.window.request_redraw();
-                        }
+                        });
                     } else {
                         self.paste();
                     }
@@ -453,6 +713,10 @@ impl ApplicationHandler<UserEvent> for App {
             },
             _ => {}
         }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.save_tree();
     }
 }
 

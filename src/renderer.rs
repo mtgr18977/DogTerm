@@ -16,10 +16,17 @@ use glyphon::{
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
+use crate::farejadas::Row;
 use crate::terminal::GridSize;
 use crate::theme::{Rgb, Theme};
 
 const PADDING: f32 = 10.0;
+const SIDEBAR_WIDTH: f32 = 220.0;
+
+/// O que a barra lateral de Farejadas mostra neste quadro.
+pub struct Sidebar<'a> {
+    pub rows: &'a [Row],
+}
 
 #[derive(Clone, Copy)]
 struct Rect {
@@ -157,7 +164,10 @@ pub struct Renderer {
     atlas: TextAtlas,
     text_renderer: TextRenderer,
     family: String,
+    ui_family: String,
     rows: Vec<(Vec<Span>, Buffer)>,
+    side_rows: Vec<(String, Buffer)>,
+    pub sidebar_visible: bool,
 
     pub scale: f32,
     font_size: f32,
@@ -233,6 +243,7 @@ impl Renderer {
 
         let font_system = FontSystem::new();
         let family = pick_font(&font_system, font);
+        let ui_family = pick_ui_font(&font_system);
         log::info!("fonte: {family}");
         let swash_cache = SwashCache::new();
         let cache = Cache::new(&device);
@@ -257,7 +268,10 @@ impl Renderer {
             atlas,
             text_renderer,
             family,
+            ui_family,
             rows: Vec::new(),
+            side_rows: Vec::new(),
+            sidebar_visible: true,
             scale,
             font_size,
             cell_width: 1.0,
@@ -290,6 +304,7 @@ impl Renderer {
             .unwrap_or(size * 0.6);
         self.cell_width = width.max(1.0);
         self.rows.clear();
+        self.side_rows.clear();
     }
 
     pub fn font_family(&self) -> &str {
@@ -316,9 +331,38 @@ impl Renderer {
         (PADDING * self.scale).round()
     }
 
+    pub fn sidebar_width(&self) -> f32 {
+        if self.sidebar_visible {
+            (SIDEBAR_WIDTH * self.scale).round()
+        } else {
+            0.0
+        }
+    }
+
+    fn side_row_height(&self) -> f32 {
+        (self.cell_height * 1.5).round()
+    }
+
+    fn side_rows_top(&self) -> f32 {
+        self.padding() + self.side_row_height() * 1.4
+    }
+
+    /// Linha da barra lateral sob o mouse (`None` fora dela ou no cabeçalho).
+    pub fn sidebar_row_at(&self, x: f64, y: f64) -> Option<usize> {
+        if x >= self.sidebar_width() as f64 {
+            return None;
+        }
+        let y = y as f32 - self.side_rows_top();
+        (y >= 0.0).then(|| (y / self.side_row_height()) as usize)
+    }
+
+    pub fn in_sidebar(&self, x: f64) -> bool {
+        x < self.sidebar_width() as f64
+    }
+
     pub fn grid_size(&self) -> GridSize {
         let pad = self.padding() * 2.0;
-        let w = self.surface_config.width as f32 - pad;
+        let w = self.surface_config.width as f32 - pad - self.sidebar_width();
         let h = self.surface_config.height as f32 - pad;
         GridSize {
             columns: ((w / self.cell_width).floor() as usize).max(2),
@@ -331,13 +375,19 @@ impl Renderer {
     /// Célula (linha da tela, coluna, lado direito?) sob uma posição do mouse.
     pub fn cell_at(&self, x: f64, y: f64) -> (usize, usize, bool) {
         let pad = self.padding() as f64;
-        let cx = ((x - pad) / self.cell_width as f64).max(0.0);
+        let cx = ((x - pad - self.sidebar_width() as f64) / self.cell_width as f64).max(0.0);
         let cy = ((y - pad) / self.cell_height as f64).max(0.0);
         (cy as usize, cx as usize, cx.fract() > 0.5)
     }
 
     /// Desenha um quadro na janela.
-    pub fn render<T: EventListener>(&mut self, term: &Term<T>, theme: &Theme, focused: bool) {
+    pub fn render<T: EventListener>(
+        &mut self,
+        term: &Term<T>,
+        theme: &Theme,
+        focused: bool,
+        sidebar: &Sidebar<'_>,
+    ) {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
@@ -360,7 +410,7 @@ impl Renderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.draw(&view, term, theme, focused);
+        self.draw(&view, term, theme, focused, sidebar);
         self.window.pre_present_notify();
         self.queue.present(frame);
     }
@@ -370,6 +420,7 @@ impl Renderer {
         &mut self,
         term: &Term<T>,
         theme: &Theme,
+        sidebar: &Sidebar<'_>,
         path: &std::path::Path,
     ) -> Result<(), String> {
         let (width, height) = (self.surface_config.width, self.surface_config.height);
@@ -388,7 +439,7 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.draw(&view, term, theme, true);
+        self.draw(&view, term, theme, true, sidebar);
 
         let bytes_per_row = (width * 4).div_ceil(256) * 256;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -456,9 +507,12 @@ impl Renderer {
         term: &Term<T>,
         theme: &Theme,
         focused: bool,
+        sidebar: &Sidebar<'_>,
     ) {
         let (width, height) = (self.surface_config.width, self.surface_config.height);
         let pad = self.padding();
+        let side_w = self.sidebar_width();
+        let left = side_w + pad;
         let (cw, ch) = (self.cell_width, self.cell_height);
         let content = term.renderable_content();
         let colors = content.colors;
@@ -480,7 +534,7 @@ impl Renderer {
             if row >= lines || cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
-            let x = pad + col as f32 * cw;
+            let x = left + col as f32 * cw;
             let y = pad + row as f32 * ch;
             let wide = if cell.flags.contains(Flags::WIDE_CHAR) {
                 2.0
@@ -571,7 +625,7 @@ impl Renderer {
         // Cursor fora do modo bloco (barra, sublinhado, contorno quando sem foco).
         if cursor.shape != CursorShape::Hidden && cursor_line >= 0 && (cursor_line as usize) < lines
         {
-            let x = pad + cursor.point.column.0 as f32 * cw;
+            let x = left + cursor.point.column.0 as f32 * cw;
             let y = pad + cursor_line as f32 * ch;
             let t = (2.0 * self.scale).round().max(1.0);
             let color = theme.cursor.to_linear();
@@ -661,6 +715,137 @@ impl Renderer {
             *cached = spans;
         }
 
+        // Barra lateral de Farejadas.
+        let mut side_items: Vec<(String, Rgb, bool, f32, f32)> = Vec::new();
+        if side_w > 0.0 {
+            let rh = self.side_row_height();
+            let s = self.scale;
+            let accent = theme.cursor;
+            under.insert(
+                0,
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: side_w,
+                    h: height as f32,
+                    color: theme.chrome.to_linear(),
+                },
+            );
+            under.insert(
+                1,
+                Rect {
+                    x: side_w - s.max(1.0).round(),
+                    y: 0.0,
+                    w: s.max(1.0).round(),
+                    h: height as f32,
+                    color: theme.chrome.mix(theme.muted, 0.25).to_linear(),
+                },
+            );
+            let text_dy = ((rh - self.cell_height) / 2.0).round();
+            side_items.push((
+                "FAREJADAS".into(),
+                theme.muted,
+                true,
+                16.0 * s,
+                pad + text_dy,
+            ));
+            let top = self.side_rows_top();
+            let indent = 14.0 * s;
+            for (i, row) in sidebar.rows.iter().enumerate() {
+                let y = top + i as f32 * rh;
+                let x = 16.0 * s + row.depth as f32 * indent;
+                if row.active {
+                    under.push(Rect {
+                        x: 6.0 * s,
+                        y,
+                        w: side_w - 12.0 * s,
+                        h: rh,
+                        color: theme.chrome.mix(accent, 0.18).to_linear(),
+                    });
+                    under.push(Rect {
+                        x: 6.0 * s,
+                        y: y + rh * 0.2,
+                        w: (3.0 * s).round(),
+                        h: rh * 0.6,
+                        color: accent.to_linear(),
+                    });
+                }
+                // Linhas-guia da árvore.
+                for d in 0..row.depth {
+                    under.push(Rect {
+                        x: 16.0 * s + d as f32 * indent + 3.0 * s,
+                        y,
+                        w: s.max(1.0).round(),
+                        h: rh,
+                        color: theme.chrome.mix(theme.muted, 0.35).to_linear(),
+                    });
+                }
+                let color = if row.active {
+                    theme.foreground
+                } else {
+                    theme.foreground.mix(theme.muted, 0.5)
+                };
+                let bullet = if row.depth == 0 { "●  " } else { "└ " };
+                side_items.push((
+                    format!("{bullet}{}", row.label),
+                    color,
+                    row.active,
+                    x,
+                    y + text_dy,
+                ));
+            }
+            side_items.push((
+                "Ctrl+Shift+T  nova farejada".into(),
+                theme.muted,
+                false,
+                16.0 * s,
+                height as f32 - pad - rh + text_dy,
+            ));
+        }
+        let ui_metrics = Metrics::new((13.0 * self.scale).round(), self.cell_height);
+        self.side_rows.resize_with(side_items.len(), || {
+            (String::new(), Buffer::new_empty(ui_metrics))
+        });
+        self.side_rows.truncate(side_items.len());
+        for ((key, buffer), (text, color, bold, _, _)) in self.side_rows.iter_mut().zip(&side_items)
+        {
+            let new_key = format!("{text}|{color:?}|{bold}|{}", self.ui_family);
+            if *key == new_key && buffer.metrics() == ui_metrics {
+                continue;
+            }
+            buffer.set_metrics(ui_metrics);
+            buffer.set_wrap(Wrap::None);
+            buffer.set_size(None, Some(self.cell_height));
+            let mut attrs = Attrs::new()
+                .family(Family::Name(&self.ui_family))
+                .color(GColor::rgb(color.r, color.g, color.b));
+            if *bold {
+                attrs = attrs.weight(Weight::SEMIBOLD);
+            }
+            buffer.set_text(text, &attrs, Shaping::Advanced, None);
+            buffer.shape_until_scroll(&mut self.font_system, false);
+            *key = new_key;
+        }
+        let side_clip = (side_w - 10.0 * self.scale) as i32;
+        let side_areas = self
+            .side_rows
+            .iter()
+            .zip(&side_items)
+            .map(|((_, buffer), item)| TextArea {
+                buffer,
+                left: item.3,
+                top: item.4,
+                scale: 1.0,
+                bounds: TextBounds {
+                    left: 0,
+                    top: 0,
+                    right: side_clip,
+                    bottom: height as i32,
+                },
+                default_color: GColor::rgb(item.1.r, item.1.g, item.1.b),
+                custom_glyphs: &[],
+            });
+
         self.viewport
             .update(&self.queue, Resolution { width, height });
         let text_areas = self
@@ -669,11 +854,11 @@ impl Renderer {
             .enumerate()
             .map(|(i, (_, buffer))| TextArea {
                 buffer,
-                left: pad,
+                left,
                 top: pad + i as f32 * ch,
                 scale: 1.0,
                 bounds: TextBounds {
-                    left: 0,
+                    left: side_w as i32,
                     top: 0,
                     right: width as i32,
                     bottom: height as i32,
@@ -684,7 +869,8 @@ impl Renderer {
                     theme.foreground.b,
                 ),
                 custom_glyphs: &[],
-            });
+            })
+            .chain(side_areas);
         self.text_renderer
             .prepare(
                 &self.device,
@@ -775,6 +961,25 @@ fn pick_font(fs: &FontSystem, wanted: Option<&str>) -> String {
         }
     }
     "monospace".to_string()
+}
+
+fn pick_ui_font(fs: &FontSystem) -> String {
+    let available = |name: &str| {
+        fs.db()
+            .faces()
+            .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+    };
+    [
+        "Segoe UI Variable Text",
+        "Segoe UI",
+        "Inter",
+        "Noto Sans",
+        "DejaVu Sans",
+    ]
+    .into_iter()
+    .find(|n| available(n))
+    .unwrap_or("sans-serif")
+    .to_string()
 }
 
 fn resolve_fg(color: AnsiColor, flags: Flags, colors: &Colors, theme: &Theme) -> Rgb {

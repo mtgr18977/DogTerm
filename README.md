@@ -16,6 +16,10 @@ Terminal moderno, rápido e bonito para Windows, irmão do [Dog Browser](https:/
 
 O plano completo está em [docs/PLANO.md](docs/PLANO.md).
 
+## Farejadas
+
+No lugar das abas, o DogTerm tem a mesma árvore do Dog Browser. Cada shell aberto a partir de outro vira filho dele e herda a pasta atual. Os nomes saem sozinhos do título do programa ou da pasta (o DogTerm ensina o PowerShell, o cmd e o bash a anunciar a pasta). A árvore é salva ao fechar e reaberta na próxima vez (`restaurar = false` desliga). Na fase 2, cada comando vai aparecer como folha dentro da sua sessão.
+
 ## Rodando
 
 Precisa do [Rust](https://rustup.rs) (stable).
@@ -35,6 +39,11 @@ O executável fica em `target/release/dogterm.exe`. O CI também publica o `.exe
 | Ctrl+= / Ctrl+- | Aumentar / diminuir a fonte |
 | Shift+PageUp / Shift+PageDown | Rolar o histórico |
 | Roda do mouse | Rolar o histórico |
+| Ctrl+Shift+T | Nova farejada, filha da atual e na mesma pasta |
+| Ctrl+Shift+N | Nova farejada raiz |
+| Ctrl+Shift+W ou clique do meio | Fechar a farejada |
+| Ctrl+Tab / Ctrl+Shift+Tab | Próxima / anterior na árvore |
+| Ctrl+Shift+B | Mostrar ou esconder a barra de Farejadas |
 
 ### Configuração
 
@@ -48,6 +57,7 @@ tamanho_fonte = 15
 shell = "pwsh.exe"      # padrão: PowerShell 7 se existir, senão Windows PowerShell
 shell_args = ["-NoLogo"]
 historico = 10000
+restaurar = true        # reabrir as farejadas da última vez
 ```
 
 Também dá para testar pela linha de comando: `dogterm --modo claro --acento oceano`.
@@ -57,6 +67,8 @@ Também dá para testar pela linha de comando: `dogterm --modo claro --acento oc
 | Arquivo | Papel |
 | --- | --- |
 | `src/main.rs` | Janela (winit), eventos de teclado e mouse |
+| `src/farejadas.rs` | Árvore de sessões, nomes, salvar e reabrir |
+| `src/osc.rs` | Lê a pasta atual que o shell anuncia (OSC 7 e OSC 9;9) |
 | `src/terminal.rs` | ConPTY + emulador VT (`alacritty_terminal`) |
 | `src/renderer.rs` | Desenho na GPU (`wgpu` + `glyphon`) e capturas de tela |
 | `src/input.rs` | Teclas → sequências VT |

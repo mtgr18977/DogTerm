@@ -34,12 +34,14 @@ jobs:
           $temas = @(
             @{ nome = "1-escuro-caramelo"; modo = "escuro"; acento = "caramelo"; cmd = $demo },
             @{ nome = "2-escuro-floresta"; modo = "escuro"; acento = "floresta"; cmd = "echo DogTerm via cmd & ver & dir /b & ping -n 15 127.0.0.1 >nul" },
-            @{ nome = "3-claro-oceano";    modo = "claro";  acento = "oceano";   cmd = "" }
+            @{ nome = "3-claro-oceano";    modo = "claro";  acento = "oceano";   cmd = "" },
+            @{ nome = "4-farejadas";       modo = "escuro"; acento = "caramelo"; cmd = ""; demo = $true }
           )
           foreach ($t in $temas) {
             $png = Join-Path $PWD "screenshots/$($t.nome).png"
             $argv = @("--modo", $t.modo, "--acento", $t.acento, "--delay", "8000", "--screenshot", "`"$png`"")
             if ($t.cmd) { $argv += @("--command", "`"$($t.cmd)`"") }
+            if ($t.demo) { $argv += "--demo-farejadas" }
             $p = Start-Process -FilePath target/release/dogterm.exe -PassThru -Wait `
               -ArgumentList $argv
             Write-Host "$($t.nome): código de saída $($p.ExitCode)"

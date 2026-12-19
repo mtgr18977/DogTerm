@@ -536,6 +536,7 @@ dependencies = [
  "glyphon",
  "image",
  "log",
+ "polling",
  "pollster",
  "serde",
  "toml",
