@@ -76,16 +76,15 @@ Eu uso Omarchy (Arch, Hyprland, Wayland), então o Linux vem primeiro.
 - O CI (`.github/workflows/ci.yml`, em `windows-latest`) roda fmt, testes (18), build release, capturas e clippy, nessa ordem. As capturas vêm de `dogterm.exe --screenshot x.png [--command "..."] [--demo-farejadas] [--modo claro|escuro] [--acento ...]`, que também grava `x.txt` com o texto da tela. As PNGs saem em base64 no log do job, porque o container do Claude não consegue baixar artefatos.
 - No Linux (container do Claude): instale `mesa-vulkan-drivers libvulkan1 libegl1 libxkbcommon-x11-0` e use `xvfb-run -a target/debug/dogterm --screenshot ...`. O `xdotool type` serve para simular digitação.
 
-## Problema em aberto: letras que somem ao digitar
+## Letras que sumiam ao digitar
 
-Relatei que "o bloco de escrita come algumas letras". O que já foi feito:
-- No Linux não se reproduz: frases digitadas pelo xdotool e linhas com várias cores (como o realce do PowerShell) aparecem inteiras.
-- Bug corrigido (`b09f34c`): no Windows, tecla morta seguida de espaço (~ ^ ´ ` no ABNT2) perdia o acento.
-- Ainda falta: eu mandar um print com o que digitei e o que apareceu, e dizer a escala da tela do Windows (100%, 125%...). Suspeitas: escala acima de 100% (largura de célula fracionária), redesenho do PSReadLine através do ConPTY, ou outra tecla do ABNT2.
+Relatei que "o bloco de escrita come algumas letras". Causa mais provável, reproduzida no Windows do CI: no tema claro, o PSReadLine pinta números, argumentos e nomes de branco, e a letra chegava ao shell mas não aparecia no fundo branco. Agora `Rgb::legible_on` (`src/theme.rs`) garante contraste de 4,5:1 (3:1 no texto esmaecido).
+
+- O job `digitacao` do CI (`ci/digitar.ps1`) digita com teclas de verdade em ABNT2, no PowerShell 7 e no 5.1, em 100%, 125% e 150%. Ele falha se uma letra não chegar ao shell ou não aparecer na imagem.
+- Bug corrigido antes (`b09f34c`): tecla morta seguida de espaço (~ ^ ´ ` no ABNT2) perdia o acento.
 
 ## Próximos passos
 
-1. Resolver o bug das letras com o meu exemplo.
-2. Fase 1b: painéis divididos, perfis (PowerShell, CMD, WSL, Git Bash, SSH), Mica, tela de preferências, instalador MSIX.
-3. Fase 2: blocos estilo Warp (OSC 133) e Farejadas parte B (comandos como folhas).
-4. Considerar criar um branch `main` e passar a usar pull requests.
+1. Fase 1b: painéis divididos, perfis (PowerShell, CMD, WSL, Git Bash, SSH), Mica, tela de preferências, instalador MSIX.
+2. Fase 2: blocos estilo Warp (OSC 133) e Farejadas parte B (comandos como folhas).
+3. Considerar criar um branch `main` e passar a usar pull requests.

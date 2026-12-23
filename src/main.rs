@@ -410,6 +410,9 @@ impl ApplicationHandler<UserEvent> for App {
         if self.args.command.is_some() && self.args.screenshot.is_none() {
             renderer.show_sidebar(false);
         }
+        if let Some(scale) = self.args.scale {
+            renderer.set_scale(scale);
+        }
         self.state = Some(State {
             window: window.clone(),
             renderer,
@@ -521,23 +524,38 @@ impl ApplicationHandler<UserEvent> for App {
             .iter()
             .map(|r| format!("{}{}", "  ".repeat(r.depth), r.label))
             .collect();
-        let info = format!(
-            "GPU: {}\nfonte: {}\ncelula: {}x{}\nfarejadas:\n{}\n\n{}",
-            state.renderer.adapter_info,
-            state.renderer.font_family(),
-            state.renderer.cell_width,
-            state.renderer.cell_height,
-            tree.join("\n"),
-            text
-        );
-        let _ = std::fs::write(path.with_extension("txt"), info);
         let ui = Ui {
             rows: &rows,
             focused: true,
             preedit: "",
         };
-        match state.renderer.screenshot(&*term, &state.theme, &ui, &path) {
-            Ok(()) => println!(
+        let result = state.renderer.screenshot(&*term, &state.theme, &ui, &path);
+        let faint = match &result {
+            Ok(cells) => cells
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{:?} linha {} coluna {}: {:.2}",
+                        c.c, c.row, c.col, c.contrast
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(e) => format!("falha na captura: {e}"),
+        };
+        let info = format!(
+            "GPU: {}\nfonte: {}\ncelula: {}x{}\nfarejadas:\n{}\n\n{}\n\nletras ilegiveis:\n{}\n",
+            state.renderer.adapter_info,
+            state.renderer.font_family(),
+            state.renderer.cell_width,
+            state.renderer.cell_height,
+            tree.join("\n"),
+            text,
+            faint
+        );
+        let _ = std::fs::write(path.with_extension("txt"), info);
+        match result {
+            Ok(_) => println!(
                 "captura salva em {} (GPU: {})",
                 path.display(),
                 state.renderer.adapter_info

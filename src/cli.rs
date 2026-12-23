@@ -11,6 +11,8 @@ pub struct Args {
     pub mode: Option<String>,
     pub accent: Option<String>,
     pub demo_farejadas: bool,
+    /// Força a escala da tela (1.25 = 125%), para os testes do CI.
+    pub scale: Option<f32>,
     pub working_directory: Option<PathBuf>,
     pub app_id: Option<String>,
     pub title: Option<String>,
@@ -27,6 +29,7 @@ impl Default for Args {
             mode: None,
             accent: None,
             demo_farejadas: false,
+            scale: None,
             working_directory: None,
             app_id: None,
             title: None,
@@ -46,7 +49,7 @@ Uso: dogterm [opções] [-e programa argumentos...]
   --app-id id                app_id no Wayland, WM_CLASS no X11
   --modo claro|escuro
   --acento caramelo|oceano|floresta|lavanda|cereja|grafite
-  --screenshot arquivo.png [--delay ms] [--demo-farejadas]";
+  --screenshot arquivo.png [--delay ms] [--demo-farejadas] [--escala 1.25]";
 
 /// Linha de comando executada pelo shell do sistema.
 fn shell_command(cmd: String) -> (String, Vec<String>) {
@@ -79,6 +82,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Args {
             "--screenshot"
             | "--command"
             | "--delay"
+            | "--escala"
+            | "--scale"
             | "--modo"
             | "--mode"
             | "--acento"
@@ -95,6 +100,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Args {
                     "--screenshot" => out.screenshot = Some(value.into()),
                     "--command" => out.command = Some(shell_command(value)),
                     "--delay" => out.delay_ms = value.parse().unwrap_or(out.delay_ms),
+                    "--escala" | "--scale" => out.scale = value.parse().ok(),
                     "--modo" | "--mode" => out.mode = Some(value),
                     "--acento" | "--accent" => out.accent = Some(value),
                     "--working-directory" => {
@@ -144,6 +150,7 @@ mod tests {
         assert_eq!(p(&["--title=a=b"]).title.as_deref(), Some("a=b"));
         assert_eq!(p(&["--title", "x"]).title.as_deref(), Some("x"));
         assert_eq!(p(&["--delay", "10"]).delay_ms, 10);
+        assert_eq!(p(&["--escala", "1.25"]).scale, Some(1.25));
         assert_eq!(p(&["--title"]).title, None);
     }
 }
