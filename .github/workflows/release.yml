@@ -1,0 +1,86 @@
+name: Release
+
+# Publica a versão do Cargo.toml: pelo botão "Run workflow" ou enviando a tag (v0.2.0).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  versao:
+    runs-on: ubuntu-latest
+    outputs:
+      versao: ${{ steps.versao.outputs.versao }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Conferir a versão
+        id: versao
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          versao=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$versao" ]; then
+            echo "::error::A tag é $GITHUB_REF_NAME, mas o Cargo.toml está na versão $versao."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" != tag ] && git ls-remote --exit-code origin "refs/tags/v$versao"; then
+            echo "::error::A tag v$versao já existe. Aumente a versão no Cargo.toml."
+            exit 1
+          fi
+          if gh release view "v$versao" > /dev/null 2>&1; then
+            echo "::error::A release v$versao já existe. Aumente a versão no Cargo.toml."
+            exit 1
+          fi
+          echo "versao=$versao" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: versao
+    uses: ./.github/workflows/ci.yml
+
+  publicar:
+    needs: [versao, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSAO: ${{ needs.versao.outputs.versao }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artefatos
+
+      - name: Juntar os arquivos
+        run: |
+          mkdir arquivos
+          mv artefatos/DogTerm-windows-x64/dogterm.exe "arquivos/DogTerm-$VERSAO-windows-x64.exe"
+          mv artefatos/DogTerm-macos-universal/DogTerm.dmg "arquivos/DogTerm-$VERSAO-macos-universal.dmg"
+          mv artefatos/DogTerm-arch-x86_64/*.pkg.tar.zst arquivos/
+          cd arquivos
+          sha256sum -- * | tee /tmp/SHA256SUMS
+          mv /tmp/SHA256SUMS .
+
+      - name: Publicar
+        run: |
+          cat > notas.md <<'FIM'
+          | Sistema | Arquivo | Como instalar |
+          | --- | --- | --- |
+          | Arch, Omarchy | `.pkg.tar.zst` | `sudo pacman -U dogterm-*.pkg.tar.zst` |
+          | macOS 11 ou mais novo | `.dmg` | Abra e arraste o DogTerm para Aplicativos |
+          | Windows | `.exe` | Execute o arquivo, sem instalar |
+
+          O aplicativo do macOS ainda não é assinado pela Apple. Na primeira vez, o sistema bloqueia: abra Ajustes do Sistema > Privacidade e Segurança e clique em "Abrir Mesmo Assim".
+          FIM
+          opcoes=()
+          case "$VERSAO" in *-*) opcoes+=(--prerelease) ;; esac
+          gh release create "v$VERSAO" arquivos/* --target "$GITHUB_SHA" --title "DogTerm $VERSAO" \
+            --notes-file notas.md --generate-notes "${opcoes[@]}"

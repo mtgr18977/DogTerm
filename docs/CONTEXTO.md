@@ -21,6 +21,7 @@ Eu uso Omarchy (Arch, Hyprland, Wayland), então o Linux vem primeiro.
 - A fonte padrão é a do fontconfig. `tema = "omarchy"` lê `~/.config/omarchy/current/theme/colors.toml` e acompanha a troca.
 - Só a primeira janela restaura e salva a árvore (`farejadas.lock`).
 - O texto composto (teclas mortas no macOS, métodos de entrada no Linux) chega por `WindowEvent::Ime`. No Windows isso está desligado.
+- A aba Actions > Release (`release.yml`) roda o CI e publica os três instaláveis no GitHub, na versão do `Cargo.toml`.
 - O CI gera o pacote do Arch (`packaging/arch`) e o `.dmg` universal (`packaging/macos/empacotar.sh`).
 - Para testar em Wayland sem tela: `sway` com `WLR_BACKENDS=headless`, `wtype` para digitar e `grim` para capturar. Deixe um `wtype -s 3000000` rodando, senão a janela perde o foco entre um `wtype` e outro e some com letras.
 

@@ -22,13 +22,15 @@ No lugar das abas, o DogTerm tem a mesma árvore do Dog Browser. Cada shell aber
 
 ## Instalando
 
-O CI publica os programas prontos como artefatos de cada execução (aba Actions).
+Baixe o arquivo do seu sistema na [página de releases](https://github.com/mtgr18977/DogTerm/releases).
 
-| Sistema | Artefato | Como instalar |
+| Sistema | Arquivo | Como instalar |
 | --- | --- | --- |
-| Arch, Omarchy | `DogTerm-arch-x86_64` | `sudo pacman -U dogterm-*.pkg.tar.zst` |
-| macOS 11 ou mais novo | `DogTerm-macos-universal` | Abra o `.dmg` e arraste o DogTerm para Aplicativos |
-| Windows | `DogTerm-windows-x64` | Execute o `dogterm.exe` |
+| Arch, Omarchy | `dogterm-*-x86_64.pkg.tar.zst` | `sudo pacman -U dogterm-*.pkg.tar.zst` |
+| macOS 11 ou mais novo | `DogTerm-*-macos-universal.dmg` | Abra o `.dmg` e arraste o DogTerm para Aplicativos |
+| Windows | `DogTerm-*-windows-x64.exe` | Execute o arquivo, sem instalar |
+
+Para testar uma versão que ainda não saiu, use os artefatos de cada execução do CI (aba Actions).
 
 No Arch também dá para compilar o pacote: `cd packaging/arch && makepkg -si`.
 
@@ -51,6 +53,13 @@ Precisa do [Rust](https://rustup.rs) (stable). O executável fica em `target/rel
 ```
 cargo run --release
 ```
+
+### Publicando uma versão
+
+1. Mude `version` no `Cargo.toml`, rode `cargo check` para atualizar o `Cargo.lock` e envie o commit.
+2. Na aba Actions, abra "Release" e clique em "Run workflow". Ou envie a tag: `git tag v0.2.0 && git push origin v0.2.0`.
+
+O workflow roda todo o CI, confere a versão e publica os arquivos dos três sistemas com o `SHA256SUMS`. Se algo falhar, nada é publicado. Versões com hífen, como `0.2.0-beta.1`, saem como pré-lançamento.
 
 ### Atalhos
 

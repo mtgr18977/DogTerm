@@ -22,7 +22,7 @@ pkgver() {
   local base
   base=$(sed -n 's/^version = "\(.*\)"/\1/p' "$_repo/Cargo.toml" | head -1)
   git -C "$_repo" -c safe.directory='*' log -1 --date=format:%Y%m%d%H%M \
-    --format="$base.r%cd.g%h"
+    --format="${base//-/_}.r%cd.g%h"
 }
 
 build() {
