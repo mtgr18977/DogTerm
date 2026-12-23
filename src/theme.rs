@@ -212,8 +212,8 @@ impl Theme {
             Mode::Dark
         };
         let mut theme = Self::new(mode, ACCENTS[0]);
-        for i in 0..16 {
-            theme.palette[i] = need(&format!("color{i}"))?;
+        for (i, color) in theme.palette.iter_mut().take(16).enumerate() {
+            *color = need(&format!("color{i}"))?;
         }
         theme.background = background;
         theme.foreground = foreground;
