@@ -78,6 +78,7 @@ jobs:
     env:
       # Nomes de funções nas pilhas, se a janela travar.
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      DIAGNOSTICO: 1
     steps:
       - uses: actions/checkout@v4
 

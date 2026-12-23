@@ -100,13 +100,17 @@ function Confere-Resposta($p, [string]$etapa) {
   $p.Refresh()
   if ($p.Responding) { return $true }
   Write-Host "::error::a janela parou de responder: $etapa"
+  Mostra-Pilhas $p
+  return $false
+}
+
+function Mostra-Pilhas($p) {
   $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
   if (Test-Path $cdb) {
     Write-Host "::group::pilhas"
     & $cdb -pv -p $p.Id -y (Split-Path (Resolve-Path $Exe)) -lines -c "~*kn 40; qd" | Out-Host
     Write-Host "::endgroup::"
   } else { Write-Host "sem cdb em $cdb" }
-  return $false
 }
 
 $falhas = 0
@@ -126,6 +130,7 @@ foreach ($c in $casos) {
   [Teclado]::Digita($frase, $c.pausa)
   if (-not (Confere-Resposta $p "ao digitar")) { $p.Kill(); exit 1 }
   Start-Sleep -Milliseconds 800
+  if ($env:DIAGNOSTICO) { Mostra-Pilhas $p }
 
   # O que está mesmo na tela, para comparar com a captura feita pelo DogTerm.
   $r = New-Object Teclado+RECT
@@ -137,9 +142,11 @@ foreach ($c in $casos) {
   $g.Dispose(); $bmp.Dispose()
 
   if (-not $p.WaitForExit(12000)) {
+    $p.Refresh()
     Write-Host "::error::$($c.nome): o DogTerm não terminou (janela '$($p.MainWindowTitle)', respondendo=$($p.Responding), foco=$foco, texto salvo=$(Test-Path ([IO.Path]::ChangeExtension($png, 'txt'))), imagem salva=$(Test-Path $png))"
+    Mostra-Pilhas $p
     $p.Kill()
-    $falhas++
+    exit 1
   }
   $arquivos = @("$($c.nome)", "$($c.nome)-tela") | Where-Object { Test-Path "$Saida/$_.png" }
   foreach ($n in $arquivos) {
