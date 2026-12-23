@@ -95,6 +95,20 @@ $casos = @(
 # Aquece os shells: a primeira abertura no CI é lenta.
 pwsh -NoLogo -Command exit; powershell -NoLogo -Command exit
 
+# Se a janela travar, mostra em que função cada thread está parada.
+function Confere-Resposta($p, [string]$etapa) {
+  $p.Refresh()
+  if ($p.Responding) { return $true }
+  Write-Host "::error::a janela parou de responder: $etapa"
+  $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+  if (Test-Path $cdb) {
+    Write-Host "::group::pilhas"
+    & $cdb -pv -p $p.Id -y (Split-Path (Resolve-Path $Exe)) -lines -c "~*kn 40; qd" | Out-Host
+    Write-Host "::endgroup::"
+  } else { Write-Host "sem cdb em $cdb" }
+  return $false
+}
+
 $falhas = 0
 foreach ($c in $casos) {
   $png = Join-Path $PWD "$Saida/$($c.nome).png"
@@ -105,9 +119,12 @@ foreach ($c in $casos) {
   $p.Refresh()
   $w = $p.MainWindowHandle
   [void][Teclado]::SetForegroundWindow($w)
+  if (-not (Confere-Resposta $p "ao receber o foco")) { $p.Kill(); exit 1 }
   $layout = [Teclado]::Abnt2($w)
   $foco = [Teclado]::GetForegroundWindow() -eq $w
+  if (-not (Confere-Resposta $p "ao trocar o teclado para ABNT2")) { $p.Kill(); exit 1 }
   [Teclado]::Digita($frase, $c.pausa)
+  if (-not (Confere-Resposta $p "ao digitar")) { $p.Kill(); exit 1 }
   Start-Sleep -Milliseconds 800
 
   # O que está mesmo na tela, para comparar com a captura feita pelo DogTerm.

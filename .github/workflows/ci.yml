@@ -75,6 +75,9 @@ jobs:
 
   digitacao:
     runs-on: windows-latest
+    env:
+      # Nomes de funções nas pilhas, se a janela travar.
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
 
