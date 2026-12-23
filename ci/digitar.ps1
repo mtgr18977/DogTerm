@@ -1,6 +1,6 @@
 # Digita no DogTerm com teclas de verdade (SendInput) e confere se cada letra
 # chegou ao shell (grade do terminal) e se apareceu na imagem desenhada.
-param([string]$Exe = "target/debug/dogterm.exe", [string]$Saida = "digitacao")
+param([string]$Exe = "target/release/dogterm.exe", [string]$Saida = "digitacao")
 
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
@@ -119,7 +119,18 @@ foreach ($c in $casos) {
   $bmp.Save((Join-Path $PWD "$Saida/$($c.nome)-tela.png"))
   $g.Dispose(); $bmp.Dispose()
 
-  if (-not $p.WaitForExit(30000)) { $p.Kill(); Write-Host "::error::$($c.nome): o DogTerm não terminou"; $falhas++; continue }
+  if (-not $p.WaitForExit(12000)) {
+    Write-Host "::error::$($c.nome): o DogTerm não terminou (janela '$($p.MainWindowTitle)', respondendo=$($p.Responding), foco=$foco, texto salvo=$(Test-Path ([IO.Path]::ChangeExtension($png, 'txt'))), imagem salva=$(Test-Path $png))"
+    $p.Kill()
+    $falhas++
+  }
+  $arquivos = @("$($c.nome)", "$($c.nome)-tela") | Where-Object { Test-Path "$Saida/$_.png" }
+  foreach ($n in $arquivos) {
+    Write-Host "::group::$n.png (base64)"
+    [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PWD "$Saida/$n.png")))
+    Write-Host "::endgroup::"
+  }
+  if (-not (Test-Path ([IO.Path]::ChangeExtension($png, "txt")))) { continue }
   $txt = Get-Content -Raw -Encoding utf8 ([IO.Path]::ChangeExtension($png, "txt"))
   $partes = $txt -split "letras ilegiveis:\r?\n", 2
   $grade = $partes[0] -replace "\r?\n", ""
@@ -131,10 +142,5 @@ foreach ($c in $casos) {
   if (-not $chegou -or $ilegiveis) { $falhas++ }
 
   Write-Host "::group::$($c.nome).txt"; Write-Host $txt; Write-Host "::endgroup::"
-  foreach ($n in $c.nome, "$($c.nome)-tela") {
-    Write-Host "::group::$n.png (base64)"
-    [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PWD "$Saida/$n.png")))
-    Write-Host "::endgroup::"
-  }
 }
 if ($falhas) { Write-Host "$falhas de $($casos.Count) casos com problema"; exit 1 }

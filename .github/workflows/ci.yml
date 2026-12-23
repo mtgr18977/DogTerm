@@ -83,10 +83,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --locked
+        run: cargo build --release --locked
 
       - name: Digitação com teclado ABNT2
         shell: pwsh
+        timeout-minutes: 4
         run: ./ci/digitar.ps1
 
       - uses: actions/upload-artifact@v4
