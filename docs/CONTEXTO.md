@@ -2,7 +2,7 @@
 
 ## O que é
 
-O DogTerm é um terminal moderno para Windows (como Warp e Ghostty), irmão do Dog Browser e com os mesmos temas. Repositório: https://github.com/mtgr18977/DogTerm. Plano completo (documento): https://claude.ai/artifact/K2oVGJ5CGuuGJXM8CuGFoZ. Uma cópia do plano está em `docs/PLANO.md` no repositório.
+O DogTerm é um terminal moderno para Windows, Linux e macOS (como Warp e Ghostty), irmão do Dog Browser e com os mesmos temas. Repositório: https://github.com/mtgr18977/DogTerm. Plano completo (documento): https://claude.ai/artifact/K2oVGJ5CGuuGJXM8CuGFoZ. Uma cópia do plano está em `docs/PLANO.md` no repositório.
 
 Eu (Paulo) escrevo em português, então responda em português.
 
@@ -11,6 +11,18 @@ Eu (Paulo) escrevo em português, então responda em português.
 - Branch em uso: `claude/project-thread-lo7rh3`. É o branch padrão do repo e ainda não existe `main`. Todo o trabalho foi enviado direto nele. O último commit é `b09f34c`, com o CI verde.
 - A fase 0 está pronta e o começo da 1a também: janela, renderização na GPU, ConPTY, cores 24 bits e 256, negrito, itálico, sublinhado, seleção com o mouse, copiar e colar, rolagem e temas.
 - As Farejadas (parte A) estão prontas: uma árvore de sessões na barra lateral, no lugar das abas.
+
+## Linux e macOS (branch `claude/linux-macos`)
+
+Eu uso Omarchy (Arch, Hyprland, Wayland), então o Linux vem primeiro.
+
+- No Omarchy, Super+C e Super+V chegam como Ctrl+Insert e Shift+Insert, e o Super+Enter abre o terminal pelo `xdg-terminal-exec`, com `--working-directory`, `--app-id` e `-e`.
+- A pasta de cada farejada vem do sistema (`/proc` ou `proc_pidinfo`), sem ensinar nada ao shell. Só o Windows depende de OSC 7 e 9;9.
+- A fonte padrão é a do fontconfig. `tema = "omarchy"` lê `~/.config/omarchy/current/theme/colors.toml` e acompanha a troca.
+- Só a primeira janela restaura e salva a árvore (`farejadas.lock`).
+- O texto composto (teclas mortas no macOS, métodos de entrada no Linux) chega por `WindowEvent::Ime`. No Windows isso está desligado.
+- O CI gera o pacote do Arch (`packaging/arch`) e o `.dmg` universal (`packaging/macos/empacotar.sh`).
+- Para testar em Wayland sem tela: `sway` com `WLR_BACKENDS=headless`, `wtype` para digitar e `grim` para capturar. Deixe um `wtype -s 3000000` rodando, senão a janela perde o foco entre um `wtype` e outro e some com letras.
 
 ## Stack
 

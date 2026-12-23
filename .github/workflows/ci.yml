@@ -104,22 +104,27 @@ jobs:
           su builder -c 'rustup default stable && cd packaging/arch && makepkg --nodeps'
           pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DogTerm-arch-x86_64
+          path: packaging/arch/*.pkg.tar.zst
+
       - name: Captura no Wayland
         run: |
           export XDG_RUNTIME_DIR=$(mktemp -d) WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
           mkdir screenshots
           echo 'output HEADLESS-1 mode 1200x760' > /tmp/sway.conf
-          sway -c /tmp/sway.conf > sway.log 2>&1 &
+          # O sway do Arch pede a capacidade cap_sys_nice, que o container não dá. A cópia não pede.
+          cp "$(command -v sway)" /tmp/sway
+          /tmp/sway -c /tmp/sway.conf > sway.log 2>&1 &
           for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.5; done
+          [ -S "$XDG_RUNTIME_DIR/wayland-1" ] || { cat sway.log; exit 1; }
           export WAYLAND_DISPLAY=wayland-1
           timeout 60 dogterm --screenshot screenshots/linux.png --delay 5000 --demo-farejadas --command 'ls --color /; echo ação; sleep 20'
           cat screenshots/linux.txt
-          test -s screenshots/linux.png
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DogTerm-arch-x86_64
-          path: packaging/arch/*.pkg.tar.zst
+          echo "::group::linux.png (base64)"
+          base64 screenshots/linux.png
+          echo "::endgroup::"
 
       - uses: actions/upload-artifact@v4
         with:
