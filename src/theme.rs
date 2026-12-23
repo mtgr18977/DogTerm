@@ -37,6 +37,16 @@ impl Rgb {
         };
         [c(self.r), c(self.g), c(self.b), 1.0]
     }
+
+    /// Contraste entre duas cores pela fórmula da WCAG: de 1 (iguais) a 21.
+    pub fn contrast(self, other: Rgb) -> f32 {
+        let luminance = |c: Rgb| {
+            let [r, g, b, _] = c.to_linear();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (luminance(self), luminance(other));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

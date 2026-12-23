@@ -43,6 +43,8 @@ struct Args {
     mode: Option<String>,
     accent: Option<String>,
     demo_farejadas: bool,
+    /// Força a escala da tela (1.25 = 125%), para os testes do CI.
+    scale: Option<f32>,
 }
 
 fn parse_args() -> Args {
@@ -56,6 +58,7 @@ fn parse_args() -> Args {
             "--screenshot" => args.screenshot = it.next().map(PathBuf::from),
             "--command" | "-e" => args.command = it.next(),
             "--delay" => args.delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(2500),
+            "--escala" | "--scale" => args.scale = it.next().and_then(|v| v.parse().ok()),
             "--modo" | "--mode" => args.mode = it.next(),
             "--acento" | "--accent" => args.accent = it.next(),
             "--demo-farejadas" => args.demo_farejadas = true,
@@ -65,7 +68,7 @@ fn parse_args() -> Args {
             }
             "--help" | "-h" => {
                 println!(
-                    "DogTerm {}\n\nUso: dogterm [--command \"cmd\"] [--modo claro|escuro] [--acento caramelo|oceano|floresta|lavanda|cereja|grafite]\n             [--screenshot arquivo.png [--delay ms] [--demo-farejadas]]",
+                    "DogTerm {}\n\nUso: dogterm [--command \"cmd\"] [--modo claro|escuro] [--acento caramelo|oceano|floresta|lavanda|cereja|grafite]\n             [--screenshot arquivo.png [--delay ms] [--demo-farejadas] [--escala 1.25]]",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -299,12 +302,15 @@ impl ApplicationHandler<UserEvent> for App {
             theme::Mode::Light => winit::window::Theme::Light,
         }));
 
-        let renderer = pollster::block_on(Renderer::new(
+        let mut renderer = pollster::block_on(Renderer::new(
             window.clone(),
             event_loop.owned_display_handle(),
             self.config.fonte.as_deref(),
             self.config.tamanho_fonte,
         ));
+        if let Some(scale) = self.args.scale {
+            renderer.set_scale(scale);
+        }
         self.state = Some(State {
             window: window.clone(),
             renderer,
@@ -391,22 +397,36 @@ impl ApplicationHandler<UserEvent> for App {
             .iter()
             .map(|r| format!("{}{}", "  ".repeat(r.depth), r.label))
             .collect();
+        let sidebar = Sidebar { rows: &rows };
+        let result = state
+            .renderer
+            .screenshot(&*term, &state.theme, &sidebar, &path);
+        let faint = match &result {
+            Ok(cells) => cells
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{:?} linha {} coluna {}: {:.2}",
+                        c.c, c.row, c.col, c.contrast
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(e) => format!("falha na captura: {e}"),
+        };
         let info = format!(
-            "GPU: {}\nfonte: {}\ncelula: {}x{}\nfarejadas:\n{}\n\n{}",
+            "GPU: {}\nfonte: {}\ncelula: {}x{}\nfarejadas:\n{}\n\n{}\n\nletras ilegiveis:\n{}\n",
             state.renderer.adapter_info,
             state.renderer.font_family(),
             state.renderer.cell_width,
             state.renderer.cell_height,
             tree.join("\n"),
-            text
+            text,
+            faint
         );
         let _ = std::fs::write(path.with_extension("txt"), info);
-        let sidebar = Sidebar { rows: &rows };
-        match state
-            .renderer
-            .screenshot(&*term, &state.theme, &sidebar, &path)
-        {
-            Ok(()) => println!(
+        match result {
+            Ok(_) => println!(
                 "captura salva em {} (GPU: {})",
                 path.display(),
                 state.renderer.adapter_info

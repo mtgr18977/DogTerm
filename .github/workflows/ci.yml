@@ -72,3 +72,26 @@ jobs:
         with:
           name: DogTerm-windows-x64
           path: target/release/dogterm.exe
+
+  digitacao:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --locked
+
+      - name: Digitação com teclado ABNT2
+        shell: pwsh
+        run: ./ci/digitar.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DogTerm-digitacao
+          path: digitacao/
+          if-no-files-found: warn
