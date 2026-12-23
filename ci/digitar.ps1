@@ -29,8 +29,8 @@ public static class Teclado {
 
     static IntPtr abnt2;
 
-    // Português (Brasil) ABNT2. O DogTerm ativa o layout na própria thread (--teclado);
-    // pedir de fora, com WM_INPUTLANGCHANGEREQUEST, trava a janela no CI.
+    // Português (Brasil) ABNT2, que o script deixa como único teclado do Windows.
+    // Trocar de fora, com WM_INPUTLANGCHANGEREQUEST, trava a janela no CI.
     public static string Abnt2(IntPtr w) {
         abnt2 = LoadKeyboardLayoutW("00010416", 0);
         return GetKeyboardLayout(GetWindowThreadProcessId(w, IntPtr.Zero)).ToString("X");
@@ -90,6 +90,12 @@ $casos = @(
   @{ nome = "ps51-escuro-125";  modo = "escuro"; escala = "1.25"; pausa = 1;  cmd = $ps51 }
 )
 
+# Só o português ABNT2: com o inglês instalado, o Windows volta para ele ao dar foco.
+$idiomas = New-WinUserLanguageList pt-BR
+$idiomas[0].InputMethodTips.Clear()
+$idiomas[0].InputMethodTips.Add("0416:00010416")
+Set-WinUserLanguageList $idiomas -Force
+
 # Aquece os shells: a primeira abertura no CI é lenta.
 pwsh -NoLogo -Command exit; powershell -NoLogo -Command exit
 
@@ -114,7 +120,7 @@ function Mostra-Pilhas($p) {
 $falhas = 0
 foreach ($c in $casos) {
   $png = Join-Path $PWD "$Saida/$($c.nome).png"
-  $argv = @("--modo", $c.modo, "--escala", $c.escala, "--teclado", "00010416", "--delay", "13000", "--screenshot", "`"$png`"")
+  $argv = @("--modo", $c.modo, "--escala", $c.escala, "--delay", "13000", "--screenshot", "`"$png`"")
   if ($c.cmd) { $argv += @("--command", "`"$($c.cmd)`"") }
   $p = Start-Process -FilePath $Exe -PassThru -ArgumentList $argv
   Start-Sleep 6

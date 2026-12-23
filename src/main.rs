@@ -45,8 +45,6 @@ struct Args {
     demo_farejadas: bool,
     /// Força a escala da tela (1.25 = 125%), para os testes do CI.
     scale: Option<f32>,
-    /// Layout de teclado do Windows (00010416 = ABNT2), para os testes do CI.
-    keyboard: Option<String>,
 }
 
 fn parse_args() -> Args {
@@ -61,7 +59,6 @@ fn parse_args() -> Args {
             "--command" | "-e" => args.command = it.next(),
             "--delay" => args.delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(2500),
             "--escala" | "--scale" => args.scale = it.next().and_then(|v| v.parse().ok()),
-            "--teclado" => args.keyboard = it.next(),
             "--modo" | "--mode" => args.mode = it.next(),
             "--acento" | "--accent" => args.accent = it.next(),
             "--demo-farejadas" => args.demo_farejadas = true,
@@ -81,24 +78,6 @@ fn parse_args() -> Args {
     }
     args
 }
-
-/// Ativa um layout de teclado na thread da janela.
-#[cfg(windows)]
-fn load_keyboard(id: &str) {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn LoadKeyboardLayoutW(id: *const u16, flags: u32) -> *mut std::ffi::c_void;
-    }
-    const KLF_ACTIVATE: u32 = 1;
-    let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
-    // SAFETY: `wide` termina em zero e vive até o fim da chamada.
-    if unsafe { LoadKeyboardLayoutW(wide.as_ptr(), KLF_ACTIVATE) }.is_null() {
-        log::warn!("não consegui ativar o teclado {id}");
-    }
-}
-
-#[cfg(not(windows))]
-fn load_keyboard(_id: &str) {}
 
 /// Comando passado em --command, executado pelo shell padrão.
 fn command_for(cmd: &str) -> (String, Vec<String>) {
@@ -770,10 +749,6 @@ fn main() {
     }
     if let Some(a) = &args.accent {
         config.acento = a.clone();
-    }
-
-    if let Some(id) = &args.keyboard {
-        load_keyboard(id);
     }
 
     let event_loop = EventLoop::<UserEvent>::with_user_event()
