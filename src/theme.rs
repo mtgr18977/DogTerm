@@ -112,6 +112,8 @@ pub struct Theme {
     pub chrome: Rgb,
     pub muted: Rgb,
     pub cursor: Rgb,
+    /// Destaque da barra lateral.
+    pub highlight: Rgb,
     pub selection: Rgb,
     /// 256 cores: 16 ANSI + cubo 6x6x6 + 24 tons de cinza.
     pub palette: [Rgb; 256],
@@ -175,9 +177,52 @@ impl Theme {
             chrome,
             muted,
             cursor: accent_color,
+            highlight: accent_color,
             selection: background.mix(accent_color, 0.35),
             palette,
         }
+    }
+}
+
+impl Theme {
+    pub fn window_theme(&self) -> winit::window::Theme {
+        match self.mode {
+            Mode::Dark => winit::window::Theme::Dark,
+            Mode::Light => winit::window::Theme::Light,
+        }
+    }
+
+    /// Cores de um `colors.toml` do Omarchy.
+    pub fn from_omarchy(text: &str) -> Result<Self, String> {
+        let table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+        let get = |key: &str| -> Option<Rgb> {
+            let hex = table.get(key)?.as_str()?.trim_start_matches('#');
+            (hex.len() == 6)
+                .then(|| u32::from_str_radix(hex, 16).ok())
+                .flatten()
+                .map(Rgb::hex)
+        };
+        let need = |key: &str| get(key).ok_or_else(|| format!("falta a cor {key}"));
+        let background = need("background")?;
+        let foreground = need("foreground")?;
+        let luma = |c: Rgb| 3 * c.r as u32 + 6 * c.g as u32 + c.b as u32;
+        let mode = if luma(background) > luma(foreground) {
+            Mode::Light
+        } else {
+            Mode::Dark
+        };
+        let mut theme = Self::new(mode, ACCENTS[0]);
+        for i in 0..16 {
+            theme.palette[i] = need(&format!("color{i}"))?;
+        }
+        theme.background = background;
+        theme.foreground = foreground;
+        theme.chrome = background.mix(foreground, 0.06);
+        theme.muted = foreground.mix(background, 0.4);
+        theme.cursor = get("cursor").unwrap_or(foreground);
+        theme.highlight = get("accent").unwrap_or(theme.palette[4]);
+        theme.selection = background.mix(theme.highlight, 0.35);
+        Ok(theme)
     }
 }
 
@@ -189,6 +234,24 @@ mod tests {
     fn unknown_accent_falls_back_to_caramelo() {
         assert_eq!(accent_by_id("nope").id, "caramelo");
         assert_eq!(accent_by_id("FLORESTA").id, "floresta");
+    }
+
+    #[test]
+    fn omarchy_colors() {
+        let mut text = String::from(
+            "background = \"#1a1b26\"\nforeground = \"#a9b1d6\"\naccent = \"#7aa2f7\"\n",
+        );
+        assert!(Theme::from_omarchy(&text).is_err());
+        for i in 0..16 {
+            text.push_str(&format!("color{i} = \"#0000{i:02x}\"\n"));
+        }
+        let t = Theme::from_omarchy(&text).unwrap();
+        assert_eq!(t.mode, Mode::Dark);
+        assert_eq!(t.background, Rgb::hex(0x1A1B26));
+        assert_eq!(t.cursor, t.foreground);
+        assert_eq!(t.highlight, Rgb::hex(0x7AA2F7));
+        assert_eq!(t.palette[15], Rgb::hex(0x00000F));
+        assert_eq!(t.palette[231], Rgb::hex(0xFFFFFF));
     }
 
     #[test]

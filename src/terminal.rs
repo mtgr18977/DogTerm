@@ -25,6 +25,8 @@ pub enum UserEvent {
     Term(NodeId, Event),
     /// O shell anunciou uma nova pasta atual.
     Cwd(NodeId, PathBuf),
+    /// O tema do Omarchy mudou.
+    SystemTheme,
 }
 
 impl std::fmt::Debug for UserEvent {
@@ -32,6 +34,7 @@ impl std::fmt::Debug for UserEvent {
         match self {
             UserEvent::Term(id, e) => write!(f, "Term({id}, {e:?})"),
             UserEvent::Cwd(id, p) => write!(f, "Cwd({id}, {})", p.display()),
+            UserEvent::SystemTheme => write!(f, "SystemTheme"),
         }
     }
 }
@@ -83,6 +86,9 @@ pub struct Session {
     pub term: Arc<FairMutex<Term<Listener>>>,
     notifier: Notifier,
     size: GridSize,
+    /// Cópia do lado mestre do PTY, para achar a pasta do shell.
+    #[cfg(unix)]
+    master: Option<std::fs::File>,
 }
 
 impl Session {
@@ -109,12 +115,17 @@ impl Session {
         if cfg!(windows) && std::env::var_os("PROMPT").is_none() {
             env.insert("PROMPT".to_string(), "$E]9;9;$P$E\\$P$G".to_string());
         }
-        // bash: anuncia a pasta atual (OSC 7). Útil no WSL e no Linux.
-        if !cfg!(windows) && std::env::var_os("PROMPT_COMMAND").is_none() {
-            env.insert(
-                "PROMPT_COMMAND".to_string(),
-                r#"printf '\033]7;file://%s%s\007' "${HOSTNAME:-localhost}" "$PWD""#.to_string(),
-            );
+        if cfg!(unix) {
+            // Aberto pelo menu, o DogTerm não herda TERM (ou herda "linux").
+            env.insert("TERM".to_string(), "xterm-256color".to_string());
+        }
+        // Um .app do macOS não herda o idioma, e sem isto os acentos quebram.
+        if cfg!(target_os = "macos")
+            && ["LANG", "LC_ALL", "LC_CTYPE"]
+                .iter()
+                .all(|v| std::env::var_os(v).is_none())
+        {
+            env.insert("LC_CTYPE".to_string(), "UTF-8".to_string());
         }
         env.insert(
             "TERM_PROGRAM_VERSION".to_string(),
@@ -132,6 +143,8 @@ impl Session {
         };
 
         let pty = tty::new(&options, size.window_size(), id)?;
+        #[cfg(unix)]
+        let master = pty.file().try_clone().ok();
         let pty = ScanPty::new(
             pty,
             Arc::new(move |path| {
@@ -155,11 +168,21 @@ impl Session {
             term,
             notifier,
             size,
+            #[cfg(unix)]
+            master,
         })
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
         self.notifier.notify(bytes);
+    }
+
+    /// Pasta atual do shell, perguntada ao sistema (`None` no Windows).
+    pub fn cwd(&self) -> Option<PathBuf> {
+        #[cfg(unix)]
+        return crate::platform::foreground_cwd(self.master.as_ref()?);
+        #[cfg(not(unix))]
+        None
     }
 
     pub fn shutdown(&self) {

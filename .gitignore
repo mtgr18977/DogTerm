@@ -9,3 +9,6 @@
 # already existing elements were commented out
 
 #/target
+/packaging/arch/*.pkg.tar.zst
+/packaging/arch/pkg/
+/packaging/arch/src/

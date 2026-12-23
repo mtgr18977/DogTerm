@@ -1,0 +1,39 @@
+# Compila o DogTerm a partir deste repositório. Nesta pasta: makepkg -si
+pkgname=dogterm
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Terminal moderno com Farejadas, irmão do Dog Browser"
+arch=('x86_64' 'aarch64')
+url="https://github.com/mtgr18977/DogTerm"
+license=('custom')
+depends=('gcc-libs' 'glibc' 'fontconfig' 'libxkbcommon' 'wayland' 'vulkan-icd-loader'
+         'hicolor-icon-theme')
+makedepends=('cargo')
+optdepends=('ttf-jetbrains-mono-nerd: ícones no prompt'
+            'libx11: rodar em X11'
+            'libxcursor: rodar em X11'
+            'libxi: rodar em X11'
+            'libxkbcommon-x11: rodar em X11')
+options=('!debug' '!lto')
+
+_repo="$startdir/../.."
+
+pkgver() {
+  local base
+  base=$(sed -n 's/^version = "\(.*\)"/\1/p' "$_repo/Cargo.toml" | head -1)
+  git -C "$_repo" -c safe.directory='*' log -1 --date=format:%Y%m%d%H%M \
+    --format="$base.r%cd.g%h"
+}
+
+build() {
+  cd "$_repo"
+  cargo build --release --locked
+}
+
+package() {
+  cd "$_repo"
+  install -Dm755 target/release/dogterm "$pkgdir/usr/bin/dogterm"
+  install -Dm644 packaging/linux/dogterm.desktop "$pkgdir/usr/share/applications/dogterm.desktop"
+  install -Dm644 packaging/linux/dogterm.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/dogterm.svg"
+}

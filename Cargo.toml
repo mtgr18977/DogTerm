@@ -2,10 +2,17 @@
 name = "dogterm"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
+description = "Terminal moderno para Windows, Linux e macOS"
+repository = "https://github.com/mtgr18977/DogTerm"
+
+[profile.release]
+lto = "thin"
+strip = true
 
 [dependencies]
 alacritty_terminal = "0.26.0"
-arboard = "3.7.0"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 env_logger = "0.11.13"
 glyphon = "0.12.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
@@ -16,3 +23,6 @@ serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 wgpu = "30"
 winit = "0.30.13"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

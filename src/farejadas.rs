@@ -23,7 +23,7 @@ impl Node {
         if let Some(t) = self
             .title
             .as_deref()
-            .map(str::trim)
+            .map(|t| strip_host(t.trim()))
             .filter(|t| !t.is_empty())
         {
             // Títulos que são só um caminho (o padrão do PowerShell) viram o nome da pasta.
@@ -37,11 +37,22 @@ impl Node {
         if let Some(t) = self
             .title
             .as_deref()
-            .and_then(|t| folder_name(Path::new(t.trim())))
+            .and_then(|t| folder_name(Path::new(strip_host(t.trim()))))
         {
             return t;
         }
         format!("Sessão {}", self.id)
+    }
+}
+
+/// Tira o "usuário@máquina:" que o bash põe antes da pasta no título.
+fn strip_host(t: &str) -> &str {
+    match t.split_once(':') {
+        Some((host, path)) if host.contains('@') && !host.contains(char::is_whitespace) => {
+            let path = path.trim_start();
+            if looks_like_path(path) { path } else { t }
+        }
+        _ => t,
     }
 }
 
@@ -267,6 +278,10 @@ mod tests {
         assert_eq!(n.label(), "paulo");
         n.cwd = None;
         assert_eq!(n.label(), "src");
+        n.title = Some("paulo@omarchy:~/projetos/dogterm".into());
+        assert_eq!(n.label(), "dogterm");
+        n.title = Some("paulo@servidor: htop".into());
+        assert_eq!(n.label(), "paulo@servidor: htop");
     }
 
     #[test]

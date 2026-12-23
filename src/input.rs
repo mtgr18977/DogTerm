@@ -19,6 +19,11 @@ fn cursor_key(letter: char, mods: ModifiersState, app_cursor: bool) -> Vec<u8> {
     }
 }
 
+/// F1 a F4: `ESC O P` sozinhas, `ESC [ 1 ; m P` com modificadores.
+fn f1_f4(letter: char, mods: ModifiersState) -> Vec<u8> {
+    cursor_key(letter, mods, true)
+}
+
 fn tilde_key(code: u8, mods: ModifiersState) -> Vec<u8> {
     let m = xterm_mod(mods);
     if m > 1 {
@@ -75,10 +80,10 @@ pub fn translate(
             NamedKey::Delete => tilde_key(3, mods),
             NamedKey::PageUp => tilde_key(5, mods),
             NamedKey::PageDown => tilde_key(6, mods),
-            NamedKey::F1 => b"\x1bOP".to_vec(),
-            NamedKey::F2 => b"\x1bOQ".to_vec(),
-            NamedKey::F3 => b"\x1bOR".to_vec(),
-            NamedKey::F4 => b"\x1bOS".to_vec(),
+            NamedKey::F1 => f1_f4('P', mods),
+            NamedKey::F2 => f1_f4('Q', mods),
+            NamedKey::F3 => f1_f4('R', mods),
+            NamedKey::F4 => f1_f4('S', mods),
             NamedKey::F5 => tilde_key(15, mods),
             NamedKey::F6 => tilde_key(17, mods),
             NamedKey::F7 => tilde_key(18, mods),
@@ -111,7 +116,8 @@ pub fn translate(
         // AltGr no Windows chega como Ctrl+Alt: usa o texto já composto.
         let text = text.unwrap_or(s.as_str());
         let mut bytes = text.as_bytes().to_vec();
-        if mods.alt_key() && !mods.control_key() {
+        // No macOS a tecla Option compõe caracteres (é o AltGr de lá).
+        if mods.alt_key() && !mods.control_key() && !cfg!(target_os = "macos") {
             bytes.insert(0, 0x1b);
         }
         return Some(bytes);
@@ -180,6 +186,8 @@ mod tests {
             cursor_key('C', ModifiersState::CONTROL, false),
             b"\x1b[1;5C"
         );
+        assert_eq!(f1_f4('P', none), b"\x1bOP");
+        assert_eq!(f1_f4('P', ModifiersState::SHIFT), b"\x1b[1;2P");
     }
 
     #[test]

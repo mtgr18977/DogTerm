@@ -17,15 +17,22 @@ use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 use crate::farejadas::Row;
+use crate::platform;
 use crate::terminal::GridSize;
 use crate::theme::{Rgb, Theme};
 
 const PADDING: f32 = 10.0;
 const SIDEBAR_WIDTH: f32 = 220.0;
+/// Numa janela mais estreita que isto a barra lateral se esconde sozinha.
+const SIDEBAR_MIN_WINDOW: f32 = 620.0;
 
-/// O que a barra lateral de Farejadas mostra neste quadro.
-pub struct Sidebar<'a> {
+/// O que muda na interface de um quadro para outro, fora o terminal.
+pub struct Ui<'a> {
+    /// Linhas da barra lateral de Farejadas.
     pub rows: &'a [Row],
+    pub focused: bool,
+    /// Texto ainda em composição (tecla morta no macOS, método de entrada no Linux).
+    pub preedit: &'a str,
 }
 
 #[derive(Clone, Copy)]
@@ -167,10 +174,12 @@ pub struct Renderer {
     ui_family: String,
     rows: Vec<(Vec<Span>, Buffer)>,
     side_rows: Vec<(String, Buffer)>,
-    pub sidebar_visible: bool,
+    /// Escolha do usuário; sem ela, a barra depende da largura da janela.
+    sidebar: Option<bool>,
 
     pub scale: f32,
     font_size: f32,
+    default_font_size: f32,
     pub cell_width: f32,
     pub cell_height: f32,
     pub adapter_info: String,
@@ -271,9 +280,10 @@ impl Renderer {
             ui_family,
             rows: Vec::new(),
             side_rows: Vec::new(),
-            sidebar_visible: true,
+            sidebar: None,
             scale,
             font_size,
+            default_font_size: font_size,
             cell_width: 1.0,
             cell_height: 1.0,
             adapter_info,
@@ -327,12 +337,31 @@ impl Renderer {
         self.surface.configure(&self.device, &self.surface_config);
     }
 
+    /// Volta ao tamanho de fonte da configuração.
+    pub fn reset_font_size(&mut self) {
+        self.font_size = self.default_font_size;
+        self.measure_cell();
+    }
+
     pub fn padding(&self) -> f32 {
         (PADDING * self.scale).round()
     }
 
+    fn sidebar_visible(&self) -> bool {
+        let wide = self.surface_config.width as f32 >= SIDEBAR_MIN_WINDOW * self.scale;
+        self.sidebar.unwrap_or(wide)
+    }
+
+    pub fn show_sidebar(&mut self, show: bool) {
+        self.sidebar = Some(show);
+    }
+
+    pub fn toggle_sidebar(&mut self) {
+        self.sidebar = Some(!self.sidebar_visible());
+    }
+
     pub fn sidebar_width(&self) -> f32 {
-        if self.sidebar_visible {
+        if self.sidebar_visible() {
             (SIDEBAR_WIDTH * self.scale).round()
         } else {
             0.0
@@ -377,24 +406,34 @@ impl Renderer {
         let pad = self.padding() as f64;
         let cx = ((x - pad - self.sidebar_width() as f64) / self.cell_width as f64).max(0.0);
         let cy = ((y - pad) / self.cell_height as f64).max(0.0);
-        (cy as usize, cx as usize, cx.fract() > 0.5)
+        let grid = self.grid_size();
+        let (row, col) = (cy as usize, cx as usize);
+        if col >= grid.columns {
+            return (row.min(grid.lines - 1), grid.columns - 1, true);
+        }
+        (row.min(grid.lines - 1), col, cx.fract() > 0.5)
+    }
+
+    /// Canto superior esquerdo de uma célula, em pixels da janela.
+    pub fn cell_origin(&self, row: usize, col: usize) -> (f32, f32) {
+        let pad = self.padding();
+        (
+            self.sidebar_width() + pad + col as f32 * self.cell_width,
+            pad + row as f32 * self.cell_height,
+        )
     }
 
     /// Desenha um quadro na janela.
-    pub fn render<T: EventListener>(
-        &mut self,
-        term: &Term<T>,
-        theme: &Theme,
-        focused: bool,
-        sidebar: &Sidebar<'_>,
-    ) {
+    pub fn render<T: EventListener>(&mut self, term: &Term<T>, theme: &Theme, ui: &Ui<'_>) {
         let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+            // Suboptimal ainda pode ser mostrado; o próximo Resized reconfigura.
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 self.window.request_redraw();
                 return;
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
+            wgpu::CurrentSurfaceTexture::Outdated => {
                 self.surface.configure(&self.device, &self.surface_config);
                 self.window.request_redraw();
                 return;
@@ -410,7 +449,7 @@ impl Renderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        self.draw(&view, term, theme, focused, sidebar);
+        self.draw(&view, term, theme, ui);
         self.window.pre_present_notify();
         self.queue.present(frame);
     }
@@ -420,7 +459,7 @@ impl Renderer {
         &mut self,
         term: &Term<T>,
         theme: &Theme,
-        sidebar: &Sidebar<'_>,
+        ui: &Ui<'_>,
         path: &std::path::Path,
     ) -> Result<(), String> {
         let (width, height) = (self.surface_config.width, self.surface_config.height);
@@ -439,7 +478,7 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.draw(&view, term, theme, true, sidebar);
+        self.draw(&view, term, theme, ui);
 
         let bytes_per_row = (width * 4).div_ceil(256) * 256;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -506,14 +545,14 @@ impl Renderer {
         view: &wgpu::TextureView,
         term: &Term<T>,
         theme: &Theme,
-        focused: bool,
-        sidebar: &Sidebar<'_>,
+        ui: &Ui<'_>,
     ) {
         let (width, height) = (self.surface_config.width, self.surface_config.height);
         let pad = self.padding();
         let side_w = self.sidebar_width();
         let left = side_w + pad;
         let (cw, ch) = (self.cell_width, self.cell_height);
+        let focused = ui.focused;
         let content = term.renderable_content();
         let colors = content.colors;
         let offset = content.display_offset as i32;
@@ -554,7 +593,13 @@ impl Renderer {
             if selected {
                 bg = theme.selection;
             }
+            // O texto em composição aparece sobre a linha do cursor.
+            let composing = (row as i32 == cursor_line)
+                .then(|| col.checked_sub(cursor.point.column.0))
+                .flatten()
+                .and_then(|i| ui.preedit.chars().nth(i));
             let is_cursor = focused
+                && composing.is_none()
                 && cursor.shape == CursorShape::Block
                 && row as i32 == cursor_line
                 && col == cursor.point.column.0;
@@ -574,7 +619,7 @@ impl Renderer {
                     color: bg.to_linear(),
                 });
             }
-            if cell.flags.intersects(Flags::ALL_UNDERLINES) {
+            if cell.flags.intersects(Flags::ALL_UNDERLINES) || composing.is_some() {
                 let t = (self.scale).max(1.0).round();
                 over.push(Rect {
                     x,
@@ -595,10 +640,9 @@ impl Renderer {
                 });
             }
 
-            let c = if cell.c == '\0' || cell.c == '\t' {
-                ' '
-            } else {
-                cell.c
+            let c = match composing.unwrap_or(cell.c) {
+                '\0' | '\t' => ' ',
+                c => c,
             };
             let bold = cell.flags.contains(Flags::BOLD);
             let italic = cell.flags.contains(Flags::ITALIC);
@@ -720,7 +764,7 @@ impl Renderer {
         if side_w > 0.0 {
             let rh = self.side_row_height();
             let s = self.scale;
-            let accent = theme.cursor;
+            let accent = theme.highlight;
             under.insert(
                 0,
                 Rect {
@@ -751,7 +795,7 @@ impl Renderer {
             ));
             let top = self.side_rows_top();
             let indent = 14.0 * s;
-            for (i, row) in sidebar.rows.iter().enumerate() {
+            for (i, row) in ui.rows.iter().enumerate() {
                 let y = top + i as f32 * rh;
                 let x = 16.0 * s + row.depth as f32 * indent;
                 if row.active {
@@ -795,7 +839,11 @@ impl Renderer {
                 ));
             }
             side_items.push((
-                "Ctrl+Shift+T  nova farejada".into(),
+                if cfg!(target_os = "macos") {
+                    "⌘T  nova farejada".into()
+                } else {
+                    "Ctrl+Shift+T  nova farejada".into()
+                },
                 theme.muted,
                 false,
                 16.0 * s,
@@ -947,10 +995,14 @@ fn pick_font(fs: &FontSystem, wanted: Option<&str>) -> String {
             .faces()
             .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
     };
-    let candidates = wanted.into_iter().chain([
+    // No Linux, vale a fonte que o usuário escolheu no sistema.
+    let system = platform::system_font("monospace");
+    let candidates = wanted.into_iter().chain(system.as_deref()).chain([
         "Cascadia Mono",
         "Cascadia Code",
         "Consolas",
+        "SF Mono",
+        "Menlo",
         "JetBrains Mono",
         "DejaVu Sans Mono",
         "Liberation Mono",
@@ -969,14 +1021,18 @@ fn pick_ui_font(fs: &FontSystem) -> String {
             .faces()
             .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
     };
+    let system = platform::system_font("sans-serif");
     [
         "Segoe UI Variable Text",
         "Segoe UI",
+        ".SF NS",
+        "Helvetica Neue",
         "Inter",
         "Noto Sans",
         "DejaVu Sans",
     ]
     .into_iter()
+    .chain(system.as_deref())
     .find(|n| available(n))
     .unwrap_or("sans-serif")
     .to_string()

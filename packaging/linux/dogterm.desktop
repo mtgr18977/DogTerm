@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=DogTerm
+GenericName=Terminal
+Comment=Terminal moderno, irmão do Dog Browser
+Exec=dogterm
+TryExec=dogterm
+Icon=dogterm
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;console;farejadas;
+StartupWMClass=dogterm
+X-TerminalArgExec=-e
+X-TerminalArgAppId=--app-id=
+X-TerminalArgTitle=--title=
+X-TerminalArgDir=--working-directory=

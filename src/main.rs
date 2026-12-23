@@ -1,12 +1,15 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-//! DogTerm: terminal moderno para Windows.
+//! DogTerm: terminal moderno para Windows, Linux e macOS.
 #![allow(clippy::collapsible_if)]
 
+mod cli;
 mod config;
 mod farejadas;
 mod input;
+mod mouse;
 mod osc;
+mod platform;
 mod renderer;
 mod terminal;
 mod theme;
@@ -23,67 +26,21 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::Rgb as AnsiRgb;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{UserAttentionType, Window, WindowId};
 
+use cli::Args;
 use config::Config;
 use farejadas::{NodeId, Tree};
-use renderer::{Renderer, Sidebar, viewport_to_point};
+use renderer::{Renderer, Ui, viewport_to_point};
 use terminal::{Session, UserEvent};
 use theme::Theme;
 
-#[derive(Default)]
-struct Args {
-    screenshot: Option<PathBuf>,
-    command: Option<String>,
-    delay_ms: u64,
-    mode: Option<String>,
-    accent: Option<String>,
-    demo_farejadas: bool,
-}
-
-fn parse_args() -> Args {
-    let mut args = Args {
-        delay_ms: 2500,
-        ..Default::default()
-    };
-    let mut it = std::env::args().skip(1);
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--screenshot" => args.screenshot = it.next().map(PathBuf::from),
-            "--command" | "-e" => args.command = it.next(),
-            "--delay" => args.delay_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(2500),
-            "--modo" | "--mode" => args.mode = it.next(),
-            "--acento" | "--accent" => args.accent = it.next(),
-            "--demo-farejadas" => args.demo_farejadas = true,
-            "--version" | "-V" => {
-                println!("DogTerm {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
-            }
-            "--help" | "-h" => {
-                println!(
-                    "DogTerm {}\n\nUso: dogterm [--command \"cmd\"] [--modo claro|escuro] [--acento caramelo|oceano|floresta|lavanda|cereja|grafite]\n             [--screenshot arquivo.png [--delay ms] [--demo-farejadas]]",
-                    env!("CARGO_PKG_VERSION")
-                );
-                std::process::exit(0);
-            }
-            other => log::warn!("argumento ignorado: {other}"),
-        }
-    }
-    args
-}
-
-/// Comando passado em --command, executado pelo shell padrão.
-fn command_for(cmd: &str) -> (String, Vec<String>) {
-    if cfg!(windows) {
-        ("cmd.exe".into(), vec!["/C".into(), cmd.into()])
-    } else {
-        ("/bin/sh".into(), vec!["-c".into(), cmd.into()])
-    }
-}
+/// Intervalo máximo entre cliques de um clique duplo ou triplo.
+const MULTI_CLICK: Duration = Duration::from_millis(400);
 
 struct State {
     window: Arc<Window>,
@@ -94,6 +51,15 @@ struct State {
     focused: bool,
     selecting: bool,
     mouse: (f64, f64),
+    /// Botão que o programa do terminal recebeu e ainda não foi solto.
+    reported_button: Option<u8>,
+    /// Última célula informada ao programa (linha, coluna).
+    reported_cell: (usize, usize),
+    last_click: Option<(Instant, (usize, usize), u8)>,
+    /// Rolagem do touchpad que ainda não completou uma linha.
+    scroll_rest: f64,
+    preedit: String,
+    fixed_title: Option<String>,
 }
 
 impl State {
@@ -109,7 +75,44 @@ impl State {
         self.window.request_redraw();
     }
 
+    /// Atualiza a pasta de uma farejada com a que o sistema informa.
+    fn refresh_cwd(&mut self, id: NodeId) -> bool {
+        let Some(cwd) = self.sessions.get(&id).and_then(|s| s.cwd()) else {
+            return false;
+        };
+        match self.tree.get_mut(id) {
+            Some(node) if node.cwd.as_ref() != Some(&cwd) => {
+                node.cwd = Some(cwd);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Modo do mouse pedido pelo programa; Shift devolve o mouse ao DogTerm.
+    fn mouse_mode(&self, mods: ModifiersState) -> Option<TermMode> {
+        let mode = *self.active()?.term.lock().mode();
+        (mode.intersects(TermMode::MOUSE_MODE) && !mods.shift_key()).then_some(mode)
+    }
+
+    /// Diz ao sistema onde está o cursor, para o método de entrada abrir ao lado dele.
+    fn update_ime_area(&self) {
+        let Some(session) = self.active() else { return };
+        let point = session.term.lock().grid().cursor.point;
+        let (x, y) = self
+            .renderer
+            .cell_origin(point.line.0.max(0) as usize, point.column.0);
+        self.window.set_ime_cursor_area(
+            PhysicalPosition::new(x, y),
+            PhysicalSize::new(self.renderer.cell_width, self.renderer.cell_height),
+        );
+    }
+
     fn update_title(&self) {
+        if let Some(title) = &self.fixed_title {
+            self.window.set_title(title);
+            return;
+        }
         let label = self
             .tree
             .active
@@ -130,11 +133,22 @@ struct App {
     modifiers: ModifiersState,
     started: Instant,
     clipboard: Option<arboard::Clipboard>,
+    /// Trava da árvore salva: só a primeira janela restaura e salva as farejadas.
+    tree_lock: Option<std::fs::File>,
+}
+
+/// `None` se outra janela do DogTerm já cuida da árvore salva.
+fn lock_tree() -> Option<std::fs::File> {
+    let path = Config::farejadas_path()?.with_extension("lock");
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let file = std::fs::File::create(path).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
 }
 
 impl App {
     fn saves_tree(&self) -> bool {
-        self.args.screenshot.is_none() && self.args.command.is_none() && self.config.restaurar
+        self.tree_lock.is_some()
     }
 
     /// Abre uma farejada nova (filha de `parent`, ou raiz) e a torna ativa.
@@ -158,6 +172,7 @@ impl App {
         }
         state.update_title();
         state.window.request_redraw();
+        self.save_tree();
     }
 
     fn close(&mut self, id: NodeId, event_loop: &ActiveEventLoop) {
@@ -165,6 +180,10 @@ impl App {
         state.sessions.remove(&id);
         state.tree.remove(id);
         if state.tree.is_empty() {
+            // Fechou tudo de propósito: a próxima vez começa do zero.
+            if let Some(path) = Config::farejadas_path().filter(|_| self.saves_tree()) {
+                let _ = std::fs::remove_file(path);
+            }
             if self.args.screenshot.is_none() {
                 event_loop.exit();
             }
@@ -172,6 +191,31 @@ impl App {
         }
         state.update_title();
         state.window.request_redraw();
+        self.save_tree();
+    }
+
+    /// Texto selecionado também vai para a seleção primária do Linux (clique do meio cola).
+    #[cfg(target_os = "linux")]
+    fn copy_primary(&mut self) {
+        use arboard::{LinuxClipboardKind, SetExtLinux};
+        let text = self.with_active(|_, s| s.term.lock().selection_to_string());
+        if let (Some(Some(text)), Some(cb)) = (text, self.clipboard.as_mut()) {
+            if !text.is_empty() {
+                let _ = cb.set().clipboard(LinuxClipboardKind::Primary).text(text);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn paste_primary(&mut self) {
+        use arboard::{GetExtLinux, LinuxClipboardKind};
+        let text = self
+            .clipboard
+            .as_mut()
+            .and_then(|cb| cb.get().clipboard(LinuxClipboardKind::Primary).text().ok());
+        if let Some(text) = text {
+            self.paste_text(&text);
+        }
     }
 
     fn copy_selection(&mut self) -> bool {
@@ -192,6 +236,10 @@ impl App {
         let Some(text) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) else {
             return;
         };
+        self.paste_text(&text);
+    }
+
+    fn paste_text(&self, text: &str) {
         let Some(session) = self.state.as_ref().and_then(|s| s.active()) else {
             return;
         };
@@ -200,14 +248,21 @@ impl App {
             .lock()
             .mode()
             .contains(TermMode::BRACKETED_PASTE);
-        session.write(input::paste_bytes(&text, bracketed));
+        session.write(input::paste_bytes(text, bracketed));
     }
 
-    fn save_tree(&self) {
-        let (Some(state), Some(path)) = (&self.state, Config::farejadas_path()) else {
+    fn save_tree(&mut self) {
+        if !self.saves_tree() {
+            return;
+        }
+        let (Some(state), Some(path)) = (&mut self.state, Config::farejadas_path()) else {
             return;
         };
-        if self.saves_tree() && !state.tree.is_empty() {
+        let ids: Vec<NodeId> = state.sessions.keys().copied().collect();
+        for id in ids {
+            state.refresh_cwd(id);
+        }
+        if !state.tree.is_empty() {
             if let Err(e) = state.tree.save(&path) {
                 log::warn!("não consegui salvar as farejadas: {e}");
             }
@@ -227,12 +282,50 @@ impl App {
                 return true;
             }
         }
-        let ctrl_shift = mods.control_key() && mods.shift_key() && !mods.alt_key();
-        if !ctrl_shift {
-            return false;
+        // Ctrl+Insert e Shift+Insert: é o que o Omarchy envia em Super+C e Super+V.
+        if let Key::Named(NamedKey::Insert) = key {
+            if mods == ModifiersState::CONTROL {
+                self.copy_selection();
+                return true;
+            }
+            if mods == ModifiersState::SHIFT {
+                self.paste();
+                return true;
+            }
         }
+        let command = if cfg!(target_os = "macos") {
+            mods.super_key() && !mods.control_key() && !mods.alt_key()
+        } else {
+            mods.control_key() && mods.shift_key() && !mods.alt_key()
+        };
         let Key::Character(c) = key else { return false };
+        let zoom_mod = if cfg!(target_os = "macos") {
+            command
+        } else {
+            mods.control_key() && !mods.alt_key()
+        };
+        if zoom_mod {
+            if let Some(state) = &mut self.state {
+                match c.as_str() {
+                    "=" | "+" => state.renderer.change_font_size(1.0),
+                    // Ctrl+Shift+- é o desfazer do bash e do emacs (Ctrl+_).
+                    "-" => state.renderer.change_font_size(-1.0),
+                    "0" => state.renderer.reset_font_size(),
+                    _ => return command && self.command_key(c, event_loop),
+                }
+                state.resize_all();
+                return true;
+            }
+        }
+        command && self.command_key(c, event_loop)
+    }
+
+    /// Atalhos com Ctrl+Shift (Cmd no macOS).
+    fn command_key(&mut self, c: &str, event_loop: &ActiveEventLoop) -> bool {
         let active = self.state.as_ref().and_then(|s| s.tree.active);
+        if let (Some(id), Some(state)) = (active, self.state.as_mut()) {
+            state.refresh_cwd(id);
+        }
         let active_cwd = active.and_then(|id| self.state.as_ref()?.tree.get(id)?.cwd.clone());
         match c.to_lowercase().as_str() {
             "c" => {
@@ -248,7 +341,7 @@ impl App {
             }
             "b" => {
                 if let Some(state) = &mut self.state {
-                    state.renderer.sidebar_visible = !state.renderer.sidebar_visible;
+                    state.renderer.toggle_sidebar();
                     state.resize_all();
                 }
             }
@@ -292,19 +385,31 @@ impl ApplicationHandler<UserEvent> for App {
             .with_title("DogTerm")
             .with_inner_size(LogicalSize::new(1100.0, 640.0))
             .with_min_inner_size(LogicalSize::new(480.0, 240.0));
+        #[cfg(target_os = "linux")]
+        let attrs = {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            // Vale para o app_id do Wayland e para o WM_CLASS do X11.
+            attrs.with_name(self.args.app_id.as_deref().unwrap_or("dogterm"), "dogterm")
+        };
         let window = Arc::new(event_loop.create_window(attrs).expect("criar janela"));
         let theme = self.config.theme(window.theme());
-        window.set_theme(Some(match theme.mode {
-            theme::Mode::Dark => winit::window::Theme::Dark,
-            theme::Mode::Light => winit::window::Theme::Light,
-        }));
+        // No macOS, fixar o tema impediria a janela de acompanhar o sistema.
+        if !(cfg!(target_os = "macos") && self.config.follows_system()) {
+            window.set_theme(Some(theme.window_theme()));
+        }
+        // Teclas mortas no macOS e métodos de entrada no Linux.
+        window.set_ime_allowed(!cfg!(windows));
 
-        let renderer = pollster::block_on(Renderer::new(
+        let mut renderer = pollster::block_on(Renderer::new(
             window.clone(),
             event_loop.owned_display_handle(),
             self.config.fonte.as_deref(),
             self.config.tamanho_fonte,
         ));
+        // Uma janela aberta para um só programa (btop, lazydocker) não precisa da árvore.
+        if self.args.command.is_some() && self.args.screenshot.is_none() {
+            renderer.show_sidebar(false);
+        }
         self.state = Some(State {
             window: window.clone(),
             renderer,
@@ -314,6 +419,12 @@ impl ApplicationHandler<UserEvent> for App {
             focused: true,
             selecting: false,
             mouse: (0.0, 0.0),
+            reported_button: None,
+            reported_cell: (0, 0),
+            last_click: None,
+            scroll_rest: 0.0,
+            preedit: String::new(),
+            fixed_title: self.args.title.clone(),
         });
 
         // Reabre as farejadas da última vez, cada uma na sua pasta.
@@ -345,9 +456,28 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
+        let empty = self.state.as_ref().is_none_or(|s| s.tree.is_empty());
+        let wanted = self.args.working_directory.take();
+        if empty {
+            let cwd = wanted.or_else(platform::initial_dir);
+            let command = self.args.command.take();
+            self.open(None, cwd, command);
+        } else if let (Some(dir), Some(state)) = (wanted, self.state.as_mut()) {
+            // Pediram uma pasta: usa a farejada que já está nela, ou abre outra.
+            match state
+                .tree
+                .nodes
+                .iter()
+                .find(|n| n.cwd.as_ref() == Some(&dir))
+            {
+                Some(node) => state.tree.active = Some(node.id),
+                None => self.open(None, Some(dir), None),
+            }
+        }
         if self.state.as_ref().is_none_or(|s| s.tree.is_empty()) {
-            let command = self.args.command.as_deref().map(command_for);
-            self.open(None, None, command);
+            // Sem sessão não há o que mostrar, e a janela ficaria aberta e vazia.
+            event_loop.exit();
+            return;
         }
         if self.args.demo_farejadas {
             self.open_demo();
@@ -401,11 +531,12 @@ impl ApplicationHandler<UserEvent> for App {
             text
         );
         let _ = std::fs::write(path.with_extension("txt"), info);
-        let sidebar = Sidebar { rows: &rows };
-        match state
-            .renderer
-            .screenshot(&*term, &state.theme, &sidebar, &path)
-        {
+        let ui = Ui {
+            rows: &rows,
+            focused: true,
+            preedit: "",
+        };
+        match state.renderer.screenshot(&*term, &state.theme, &ui, &path) {
             Ok(()) => println!(
                 "captura salva em {} (GPU: {})",
                 path.display(),
@@ -420,6 +551,15 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let Some(state) = &mut self.state else { return };
         let (id, event) = match event {
+            UserEvent::SystemTheme => {
+                // Quando o próprio sistema informa claro ou escuro, `ThemeChanged` cuida disso.
+                state.theme = self.config.theme(None);
+                state.window.set_theme(Some(state.theme.window_theme()));
+                state.window.request_redraw();
+                return;
+            }
+            // No SSH, o shell remoto anuncia pastas que não existem aqui.
+            UserEvent::Cwd(_, path) if cfg!(unix) && !path.is_dir() => return,
             UserEvent::Cwd(id, path) => {
                 if let Some(node) = state.tree.get_mut(id) {
                     node.cwd = Some(path);
@@ -456,7 +596,13 @@ impl ApplicationHandler<UserEvent> for App {
                     self.close(id, event_loop);
                 }
             }
-            TermEvent::Bell => {}
+            TermEvent::Bell => {
+                if !state.focused {
+                    state
+                        .window
+                        .request_user_attention(Some(UserAttentionType::Informational));
+                }
+            }
             other => {
                 let Some(session) = state.sessions.get(&id) else {
                     return;
@@ -537,38 +683,39 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(state) = &mut self.state {
                     state.focused = focused;
                     state.window.request_redraw();
+                    if let Some(session) = state.active() {
+                        let wants = session.term.lock().mode().contains(TermMode::FOCUS_IN_OUT);
+                        if wants {
+                            session.write(if focused { "\x1b[I" } else { "\x1b[O" }.as_bytes());
+                        }
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
                 let Some(state) = &mut self.state else { return };
+                if state.tree.active.is_some_and(|id| state.refresh_cwd(id)) {
+                    state.update_title();
+                }
                 let rows = state.tree.rows();
                 let Some(session) = state.tree.active.and_then(|id| state.sessions.get(&id)) else {
                     return;
                 };
                 let term = session.term.lock();
-                let sidebar = Sidebar { rows: &rows };
-                state
-                    .renderer
-                    .render(&*term, &state.theme, state.focused, &sidebar);
+                let ui = Ui {
+                    rows: &rows,
+                    focused: state.focused,
+                    preedit: &state.preedit,
+                };
+                state.renderer.render(&*term, &state.theme, &ui);
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if self.shortcut(&event.logical_key, event_loop) {
                     return;
                 }
                 let mods = self.modifiers;
-                if mods.control_key() && !mods.shift_key() {
-                    if let Key::Character(c) = &event.logical_key {
-                        let delta = match c.as_str() {
-                            "=" | "+" => Some(1.0),
-                            "-" => Some(-1.0),
-                            _ => None,
-                        };
-                        if let (Some(d), Some(state)) = (delta, self.state.as_mut()) {
-                            state.renderer.change_font_size(d);
-                            state.resize_all();
-                            return;
-                        }
-                    }
+                // Combinações com Super/Cmd são do sistema, não do shell.
+                if mods.super_key() {
+                    return;
                 }
                 self.with_active(|state, session| {
                     if mods.shift_key() && !mods.control_key() {
@@ -594,18 +741,60 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 });
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                self.with_active(|state, session| {
-                    if state.renderer.in_sidebar(state.mouse.0) {
-                        return;
+            WindowEvent::Ime(ime) => {
+                let Some(state) = &mut self.state else { return };
+                match ime {
+                    Ime::Enabled => state.update_ime_area(),
+                    Ime::Preedit(text, _) => {
+                        state.preedit = text;
+                        state.update_ime_area();
                     }
-                    let lines = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => (y * 3.0) as i32,
-                        MouseScrollDelta::PixelDelta(p) => {
-                            (p.y / state.renderer.cell_height as f64) as i32
+                    Ime::Commit(text) => {
+                        state.preedit.clear();
+                        if let Some(session) = state.active() {
+                            session.term.lock().scroll_display(Scroll::Bottom);
+                            session.write(text.into_bytes());
                         }
-                    };
-                    if lines == 0 {
+                    }
+                    Ime::Disabled => state.preedit.clear(),
+                }
+                state.window.request_redraw();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let mods = self.modifiers;
+                let Some(state) = &mut self.state else { return };
+                if state.renderer.in_sidebar(state.mouse.0) {
+                    return;
+                }
+                // O touchpad manda frações de linha: soma até completar uma.
+                state.scroll_rest += match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64 * 3.0,
+                    MouseScrollDelta::PixelDelta(p) => p.y / state.renderer.cell_height as f64,
+                };
+                let lines = state.scroll_rest.trunc() as i32;
+                state.scroll_rest -= lines as f64;
+                if lines == 0 {
+                    return;
+                }
+                let mouse_mode = state.mouse_mode(mods);
+                self.with_active(|state, session| {
+                    if let Some(mode) = mouse_mode {
+                        let (row, col, _) = state.renderer.cell_at(state.mouse.0, state.mouse.1);
+                        let code = if lines > 0 {
+                            mouse::WHEEL_UP
+                        } else {
+                            mouse::WHEEL_DOWN
+                        };
+                        // Uma volta da roda são 3 linhas, e o programa espera 1 evento por volta.
+                        let events = match delta {
+                            MouseScrollDelta::LineDelta(..) => (lines.unsigned_abs() / 3).max(1),
+                            MouseScrollDelta::PixelDelta(_) => lines.unsigned_abs(),
+                        };
+                        if let Some(bytes) =
+                            mouse::report(mode, code, mouse::Action::Press, (row, col), mods)
+                        {
+                            session.write(bytes.repeat(events as usize));
+                        }
                         return;
                     }
                     let mut term = session.term.lock();
@@ -626,6 +815,19 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let Some(state) = &mut self.state else { return };
                 state.mouse = (position.x, position.y);
+                let (row, col, _) = state.renderer.cell_at(position.x, position.y);
+                let over_grid =
+                    state.reported_button.is_some() || !state.renderer.in_sidebar(position.x);
+                if !state.selecting && over_grid && state.reported_cell != (row, col) {
+                    state.reported_cell = (row, col);
+                    let code = state.reported_button.unwrap_or(mouse::NO_BUTTON);
+                    let report = state.mouse_mode(self.modifiers).and_then(|mode| {
+                        mouse::report(mode, code, mouse::Action::Move, (row, col), self.modifiers)
+                    });
+                    if let (Some(bytes), Some(session)) = (report, state.active()) {
+                        session.write(bytes);
+                    }
+                }
                 if state.selecting {
                     self.with_active(|state, session| {
                         let (row, col, right) = state.renderer.cell_at(position.x, position.y);
@@ -644,73 +846,12 @@ impl ApplicationHandler<UserEvent> for App {
                 state: button_state,
                 button,
                 ..
-            } => match (button, button_state) {
-                (MouseButton::Left, ElementState::Pressed) => {
-                    let Some(state) = &mut self.state else { return };
-                    let (x, y) = state.mouse;
-                    if state.renderer.in_sidebar(x) {
-                        let rows = state.tree.rows();
-                        if let Some(row) = state
-                            .renderer
-                            .sidebar_row_at(x, y)
-                            .and_then(|i| rows.get(i))
-                        {
-                            state.tree.active = Some(row.id);
-                            state.update_title();
-                            state.window.request_redraw();
-                        }
-                        return;
-                    }
-                    let started = self.with_active(|state, session| {
-                        let (row, col, right) = state.renderer.cell_at(x, y);
-                        let mut term = session.term.lock();
-                        let offset = term.grid().display_offset();
-                        let point = viewport_to_point(row, col, offset);
-                        let side = if right { Side::Right } else { Side::Left };
-                        term.selection = Some(Selection::new(SelectionType::Simple, point, side));
-                        drop(term);
-                        state.window.request_redraw();
-                    });
-                    if let (Some(()), Some(state)) = (started, self.state.as_mut()) {
-                        state.selecting = true;
-                    }
+            } => {
+                if self.report_button(button, button_state) {
+                    return;
                 }
-                (MouseButton::Left, ElementState::Released) => {
-                    if let Some(state) = &mut self.state {
-                        state.selecting = false;
-                    }
-                }
-                (MouseButton::Middle, ElementState::Pressed) => {
-                    // Clique do meio numa farejada fecha ela, como numa aba.
-                    let target = self.state.as_ref().and_then(|s| {
-                        let rows = s.tree.rows();
-                        let i = s.renderer.sidebar_row_at(s.mouse.0, s.mouse.1)?;
-                        rows.get(i).map(|r| r.id)
-                    });
-                    if let Some(id) = target {
-                        self.close(id, event_loop);
-                    }
-                }
-                (MouseButton::Right, ElementState::Pressed) => {
-                    if self
-                        .state
-                        .as_ref()
-                        .is_some_and(|s| s.renderer.in_sidebar(s.mouse.0))
-                    {
-                        return;
-                    }
-                    // Como no Windows Terminal: copia se houver seleção, senão cola.
-                    if self.copy_selection() {
-                        self.with_active(|state, session| {
-                            session.term.lock().selection = None;
-                            state.window.request_redraw();
-                        });
-                    } else {
-                        self.paste();
-                    }
-                }
-                _ => {}
-            },
+                self.mouse_button(button, button_state, event_loop);
+            }
             _ => {}
         }
     }
@@ -720,9 +861,161 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
+impl App {
+    /// Entrega o clique ao programa do terminal, se ele pediu o mouse.
+    fn report_button(&mut self, button: MouseButton, button_state: ElementState) -> bool {
+        let mods = self.modifiers;
+        let (Some(code), Some(state)) = (mouse::button_code(button), &mut self.state) else {
+            return false;
+        };
+        let (x, y) = state.mouse;
+        let (row, col, _) = state.renderer.cell_at(x, y);
+        let (mode, action) = match button_state {
+            ElementState::Pressed => {
+                if state.renderer.in_sidebar(x) {
+                    return false;
+                }
+                let Some(mode) = state.mouse_mode(mods) else {
+                    return false;
+                };
+                state.reported_button = Some(code);
+                (mode, mouse::Action::Press)
+            }
+            ElementState::Released => {
+                if state.reported_button != Some(code) {
+                    return false;
+                }
+                state.reported_button = None;
+                let Some(session) = state.active() else {
+                    return true;
+                };
+                let mode = *session.term.lock().mode();
+                (mode, mouse::Action::Release)
+            }
+        };
+        state.reported_cell = (row, col);
+        if let Some(bytes) = mouse::report(mode, code, action, (row, col), mods) {
+            if let Some(session) = state.active() {
+                session.write(bytes);
+            }
+        }
+        true
+    }
+
+    /// Cliques que são do próprio DogTerm: barra lateral, seleção, copiar e colar.
+    fn mouse_button(
+        &mut self,
+        button: MouseButton,
+        button_state: ElementState,
+        event_loop: &ActiveEventLoop,
+    ) {
+        match (button, button_state) {
+            (MouseButton::Left, ElementState::Pressed) => {
+                let Some(state) = &mut self.state else { return };
+                let (x, y) = state.mouse;
+                if state.renderer.in_sidebar(x) {
+                    let rows = state.tree.rows();
+                    if let Some(row) = state
+                        .renderer
+                        .sidebar_row_at(x, y)
+                        .and_then(|i| rows.get(i))
+                    {
+                        state.tree.active = Some(row.id);
+                        state.update_title();
+                        state.window.request_redraw();
+                    }
+                    return;
+                }
+                let (row, col, _) = state.renderer.cell_at(x, y);
+                let now = Instant::now();
+                let clicks = match state.last_click {
+                    Some((at, cell, n)) if cell == (row, col) && now - at < MULTI_CLICK => {
+                        n % 3 + 1
+                    }
+                    _ => 1,
+                };
+                state.last_click = Some((now, (row, col), clicks));
+                // Clique duplo seleciona a palavra; triplo, a linha.
+                let kind = match clicks {
+                    1 => SelectionType::Simple,
+                    2 => SelectionType::Semantic,
+                    _ => SelectionType::Lines,
+                };
+                let started = self.with_active(|state, session| {
+                    let (row, col, right) = state.renderer.cell_at(x, y);
+                    let mut term = session.term.lock();
+                    let offset = term.grid().display_offset();
+                    let point = viewport_to_point(row, col, offset);
+                    let side = if right { Side::Right } else { Side::Left };
+                    term.selection = Some(Selection::new(kind, point, side));
+                    drop(term);
+                    state.window.request_redraw();
+                });
+                if let (Some(()), Some(state)) = (started, self.state.as_mut()) {
+                    state.selecting = true;
+                }
+            }
+            (MouseButton::Left, ElementState::Released) => {
+                let Some(state) = &mut self.state else { return };
+                if std::mem::take(&mut state.selecting) {
+                    #[cfg(target_os = "linux")]
+                    self.copy_primary();
+                }
+            }
+            (MouseButton::Middle, ElementState::Pressed) => {
+                #[cfg(target_os = "linux")]
+                if self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| !s.renderer.in_sidebar(s.mouse.0))
+                {
+                    self.paste_primary();
+                    return;
+                }
+                // Clique do meio numa farejada fecha ela, como numa aba.
+                let target = self.state.as_ref().and_then(|s| {
+                    let rows = s.tree.rows();
+                    let i = s.renderer.sidebar_row_at(s.mouse.0, s.mouse.1)?;
+                    rows.get(i).map(|r| r.id)
+                });
+                if let Some(id) = target {
+                    self.close(id, event_loop);
+                }
+            }
+            (MouseButton::Right, ElementState::Pressed) => {
+                if self
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.renderer.in_sidebar(s.mouse.0))
+                {
+                    return;
+                }
+                // Como no Windows Terminal: copia se houver seleção, senão cola.
+                if self.copy_selection() {
+                    self.with_active(|state, session| {
+                        session.term.lock().selection = None;
+                        state.window.request_redraw();
+                    });
+                } else {
+                    self.paste();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let args = parse_args();
+    let args = cli::parse(std::env::args().skip(1));
+    if args.version {
+        println!("DogTerm {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if args.help {
+        println!("DogTerm {}\n\n{}", env!("CARGO_PKG_VERSION"), cli::HELP);
+        return;
+    }
     let mut config = Config::load();
     if let Some(m) = &args.mode {
         config.modo = m.clone();
@@ -735,6 +1028,9 @@ fn main() {
         .build()
         .expect("criar loop de eventos");
     let proxy = event_loop.create_proxy();
+    let theme_proxy = event_loop.create_proxy();
+    platform::watch_omarchy(move |_| theme_proxy.send_event(UserEvent::SystemTheme).is_ok());
+    let keeps_tree = args.screenshot.is_none() && args.command.is_none() && config.restaurar;
     let mut app = App {
         config,
         args,
@@ -743,6 +1039,7 @@ fn main() {
         modifiers: ModifiersState::empty(),
         started: Instant::now(),
         clipboard: arboard::Clipboard::new().ok(),
+        tree_lock: keeps_tree.then(lock_tree).flatten(),
     };
     event_loop.run_app(&mut app).expect("executar o DogTerm");
 }

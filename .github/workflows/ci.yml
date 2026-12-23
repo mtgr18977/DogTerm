@@ -72,3 +72,99 @@ jobs:
         with:
           name: DogTerm-windows-x64
           path: target/release/dogterm.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Dependências
+        run: pacman -Syu --noconfirm --needed git rustup fontconfig libxkbcommon wayland vulkan-swrast vulkan-icd-loader hicolor-icon-theme sway grim ttf-jetbrains-mono-nerd noto-fonts
+
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          git config --system --add safe.directory '*'
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Testes
+        run: cargo test --locked
+
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
+
+      - name: Pacote do Arch
+        run: |
+          # O makepkg não roda como root.
+          useradd -m builder
+          chown -R builder: .
+          su builder -c 'rustup default stable && cd packaging/arch && makepkg --nodeps'
+          pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
+
+      - name: Captura no Wayland
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d) WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
+          mkdir screenshots
+          echo 'output HEADLESS-1 mode 1200x760' > /tmp/sway.conf
+          sway -c /tmp/sway.conf > sway.log 2>&1 &
+          for _ in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break; sleep 0.5; done
+          export WAYLAND_DISPLAY=wayland-1
+          timeout 60 dogterm --screenshot screenshots/linux.png --delay 5000 --demo-farejadas --command 'ls --color /; echo ação; sleep 20'
+          cat screenshots/linux.txt
+          test -s screenshots/linux.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DogTerm-arch-x86_64
+          path: packaging/arch/*.pkg.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DogTerm-screenshots-linux
+          path: screenshots/
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Testes
+        run: cargo test --locked
+
+      - name: Clippy
+        run: cargo clippy --locked -- -D warnings
+
+      - name: Aplicativo e imagem de disco
+        run: packaging/macos/empacotar.sh
+
+      - name: Captura de tela
+        run: |
+          mkdir screenshots
+          target/macos/dmg/DogTerm.app/Contents/MacOS/dogterm --screenshot "$PWD/screenshots/macos.png" --delay 8000 --demo-farejadas &
+          pid=$!
+          for _ in $(seq 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          kill $pid 2>/dev/null || true
+          cat screenshots/macos.txt
+          echo "::group::macos.png (base64)"
+          base64 -i screenshots/macos.png
+          echo "::endgroup::"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DogTerm-screenshots-macos
+          path: screenshots/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DogTerm-macos-universal
+          path: target/macos/DogTerm.dmg
