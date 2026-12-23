@@ -53,7 +53,7 @@ Critérios do plano que ainda não têm um resultado registrado.
 - [ ] Windows: efeito Mica na janela
 - [ ] Windows: instalador MSIX
 - [ ] Windows: publicar no winget
-- [ ] macOS: assinar e notarizar o `.dmg` (depende da decisão 2)
+- [ ] macOS: assinar e notarizar o `.dmg` (depende da decisão 1)
 
 ## 4. Fase 2: blocos e Farejadas parte B
 
@@ -83,9 +83,8 @@ O plano cita estas opções e deixa a escolha para o fim da fase 2:
 
 | Nº | Decisão | Por que importa | Sugestão |
 | --- | --- | --- | --- |
-| 1 | Licença | O repositório é público e não tem licença, então ninguém pode reutilizar o código | Resolver antes da 0.2.0 |
-| 2 | Conta de desenvolvedor da Apple (paga, anual) | Sem ela, o macOS bloqueia a primeira abertura | Esperar até haver usuários no macOS |
-| 3 | Criar o branch `main` | O principal ainda se chama `claude/project-thread-lo7rh3` | Criar antes da 0.2.0 |
+| 1 | Conta de desenvolvedor da Apple (paga, anual) | Sem ela, o macOS bloqueia a primeira abertura | Esperar até haver usuários no macOS |
+| 2 | Criar o branch `main` | O principal ainda se chama `claude/project-thread-lo7rh3` | Criar antes da 0.2.0 |
 
 ## Ideias à espera de resposta
 

@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Terminal moderno com Farejadas, irmão do Dog Browser"
 arch=('x86_64' 'aarch64')
 url="https://github.com/mtgr18977/DogTerm"
-license=('custom')
+license=('MIT')
 depends=('gcc-libs' 'glibc' 'fontconfig' 'libxkbcommon' 'wayland' 'vulkan-icd-loader'
          'hicolor-icon-theme')
 makedepends=('cargo')
@@ -33,6 +33,7 @@ build() {
 package() {
   cd "$_repo"
   install -Dm755 target/release/dogterm "$pkgdir/usr/bin/dogterm"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/dogterm/LICENSE"
   install -Dm644 packaging/linux/dogterm.desktop "$pkgdir/usr/share/applications/dogterm.desktop"
   install -Dm644 packaging/linux/dogterm.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/dogterm.svg"

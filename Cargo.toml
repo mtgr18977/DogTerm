@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Terminal moderno para Windows, Linux e macOS"
+license = "MIT"
 repository = "https://github.com/mtgr18977/DogTerm"
 
 [profile.release]

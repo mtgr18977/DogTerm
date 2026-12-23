@@ -116,3 +116,7 @@ Também dá para testar pela linha de comando: `dogterm --modo claro --acento oc
 | `src/theme.rs` | Temas e paleta de 256 cores |
 | `src/config.rs` | Configuração TOML |
 | `packaging/` | Pacote do Arch e aplicativo do macOS |
+
+## Licença
+
+[MIT](LICENSE).

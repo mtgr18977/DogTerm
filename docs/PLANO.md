@@ -54,5 +54,5 @@ Fluxo: tecla → winit → codificação VT → ConPTY → shell → ConPTY → 
 
 - [x] Nome: DogTerm
 - [ ] Stack: confirmar Rust + wgpu
-- [ ] Licença: aberta ou privada
+- [x] Licença: MIT
 - [ ] Shell padrão: PowerShell 7, CMD ou WSL
