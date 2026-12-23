@@ -85,6 +85,4 @@ Relatei que "o bloco de escrita come algumas letras". Causa mais provável, repr
 
 ## Próximos passos
 
-1. Fase 1b: painéis divididos, perfis (PowerShell, CMD, WSL, Git Bash, SSH), Mica, tela de preferências, instalador MSIX.
-2. Fase 2: blocos estilo Warp (OSC 133) e Farejadas parte B (comandos como folhas).
-3. Considerar criar um branch `main` e passar a usar pull requests.
+A lista viva está em [TODO.md](../TODO.md).

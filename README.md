@@ -14,7 +14,7 @@ Terminal moderno, rápido e bonito para Windows, Linux e macOS, irmão do [Dog B
 
 ## Plano
 
-O plano completo está em [docs/PLANO.md](docs/PLANO.md).
+O plano completo está em [docs/PLANO.md](docs/PLANO.md). O que vem agora está em [TODO.md](TODO.md).
 
 ## Farejadas
 
