@@ -37,6 +37,34 @@ impl Rgb {
         };
         [c(self.r), c(self.g), c(self.b), 1.0]
     }
+
+    /// Contraste entre duas cores pela fórmula da WCAG: de 1 (iguais) a 21.
+    pub fn contrast(self, other: Rgb) -> f32 {
+        let luminance = |c: Rgb| {
+            let [r, g, b, _] = c.to_linear();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (luminance(self), luminance(other));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Aproxima a cor do preto ou do branco só o bastante para o texto ter
+    /// contraste `min` sobre `bg`. Cores já legíveis ficam como estão.
+    pub fn legible_on(self, bg: Rgb, min: f32) -> Rgb {
+        if self.contrast(bg) >= min {
+            return self;
+        }
+        let (black, white) = (Rgb::hex(0x000000), Rgb::hex(0xFFFFFF));
+        let target = if white.contrast(bg) > black.contrast(bg) {
+            white
+        } else {
+            black
+        };
+        (1..=20)
+            .map(|i| self.mix(target, i as f32 / 20.0))
+            .find(|c| c.contrast(bg) >= min)
+            .unwrap_or(target)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +217,23 @@ mod tests {
     fn unknown_accent_falls_back_to_caramelo() {
         assert_eq!(accent_by_id("nope").id, "caramelo");
         assert_eq!(accent_by_id("FLORESTA").id, "floresta");
+    }
+
+    #[test]
+    fn every_ansi_color_is_legible_in_every_theme() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let t = Theme::new(mode, ACCENTS[0]);
+            for (i, c) in t.palette.iter().enumerate() {
+                let ratio = c.legible_on(t.background, 4.5).contrast(t.background);
+                assert!(ratio >= 4.5, "{mode:?} cor {i}: {ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn legible_colors_are_untouched() {
+        let blue = Rgb::hex(0x2463C7);
+        assert_eq!(blue.legible_on(Rgb::hex(0xFFFFFF), 3.0), blue);
     }
 
     #[test]

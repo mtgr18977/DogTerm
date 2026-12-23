@@ -46,6 +46,27 @@ struct Span {
     italic: bool,
 }
 
+/// Uma letra que quase não se distingue do fundo na imagem desenhada.
+pub struct FaintCell {
+    pub c: char,
+    pub row: usize,
+    pub col: usize,
+    pub contrast: f32,
+}
+
+/// Abaixo disto, uma letra desenhada conta como ilegível nas capturas.
+const FAINT_CONTRAST: f32 = 1.6;
+
+/// Contraste mínimo entre letra e fundo (4,5:1, o piso da WCAG para texto comum).
+const MIN_CONTRAST: f32 = 4.5;
+/// Texto esmaecido, como as sugestões do PSReadLine, continua mais discreto.
+const MIN_CONTRAST_DIM: f32 = 3.0;
+
+/// Blocos, linhas e setas do Powerline são desenho: mudar a cor criaria emendas.
+fn is_drawing(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259F}' | '\u{E0B0}'..='\u{E0D7}' | '\u{1FB00}'..='\u{1FBFF}')
+}
+
 struct RectPipeline {
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
@@ -416,13 +437,14 @@ impl Renderer {
     }
 
     /// Desenha um quadro numa textura fora da tela e salva como PNG (usado pelo CI).
+    /// Devolve as letras que estão na grade mas não aparecem na imagem.
     pub fn screenshot<T: EventListener>(
         &mut self,
         term: &Term<T>,
         theme: &Theme,
         sidebar: &Sidebar<'_>,
         path: &std::path::Path,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<FaintCell>, String> {
         let (width, height) = (self.surface_config.width, self.surface_config.height);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("screenshot"),
@@ -498,7 +520,59 @@ impl Renderer {
         drop(data);
         buffer.unmap();
         image::save_buffer(path, &pixels, width, height, image::ColorType::Rgba8)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(self.faint_cells(term, &pixels))
+    }
+
+    /// Confere, pixel a pixel, se cada letra da grade foi mesmo desenhada.
+    fn faint_cells<T: EventListener>(&self, term: &Term<T>, pixels: &[u8]) -> Vec<FaintCell> {
+        let (width, height) = (
+            self.surface_config.width as usize,
+            self.surface_config.height as usize,
+        );
+        let left = self.sidebar_width() + self.padding();
+        let content = term.renderable_content();
+        let offset = content.display_offset as i32;
+        let mut faint = Vec::new();
+        for indexed in content.display_iter {
+            let c = indexed.cell.c;
+            let hidden =
+                indexed.cell.flags.contains(Flags::HIDDEN) || indexed.cell.fg == indexed.cell.bg;
+            if c.is_whitespace() || c == '\0' || hidden {
+                continue;
+            }
+            let row = (indexed.point.line.0 + offset) as usize;
+            let col = indexed.point.column.0;
+            let x0 = (left + col as f32 * self.cell_width).round() as usize;
+            let x1 = (left + (col + 1) as f32 * self.cell_width).round() as usize;
+            let y0 = (self.padding() + row as f32 * self.cell_height) as usize;
+            let y1 = y0 + self.cell_height as usize;
+            let pixel = |x: usize, y: usize| {
+                let i = (y * width + x) * 4;
+                Rgb {
+                    r: pixels[i],
+                    g: pixels[i + 1],
+                    b: pixels[i + 2],
+                }
+            };
+            if x1 > width || y1 > height {
+                continue;
+            }
+            let background = pixel(x0, y0);
+            let contrast = (y0..y1)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .map(|(x, y)| pixel(x, y).contrast(background))
+                .fold(1.0, f32::max);
+            if contrast < FAINT_CONTRAST {
+                faint.push(FaintCell {
+                    c,
+                    row,
+                    col,
+                    contrast,
+                });
+            }
+        }
+        faint
     }
 
     fn draw<T: EventListener>(
@@ -564,6 +638,13 @@ impl Renderer {
             }
             if cell.flags.contains(Flags::HIDDEN) {
                 fg = bg;
+            }
+            // Branco no tema claro, cinza-escuro no escuro: sem isto, o que o
+            // PSReadLine pinta com essas cores parece não ter sido digitado.
+            // Letra e fundo pedidos com a mesma cor são texto escondido de propósito.
+            if cell.fg != cell.bg && !is_drawing(cell.c) {
+                let dim = cell.flags.contains(Flags::DIM);
+                fg = fg.legible_on(bg, if dim { MIN_CONTRAST_DIM } else { MIN_CONTRAST });
             }
             if bg != default_bg {
                 under.push(Rect {

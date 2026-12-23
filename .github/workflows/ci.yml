@@ -72,3 +72,32 @@ jobs:
         with:
           name: DogTerm-windows-x64
           path: target/release/dogterm.exe
+
+  digitacao:
+    runs-on: windows-latest
+    env:
+      # Nomes de funções nas pilhas, se a janela travar.
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Digitação com teclado ABNT2
+        shell: pwsh
+        timeout-minutes: 4
+        run: ./ci/digitar.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DogTerm-digitacao
+          path: digitacao/
+          if-no-files-found: warn
