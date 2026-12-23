@@ -57,6 +57,16 @@ pub struct FaintCell {
 /// Abaixo disto, uma letra desenhada conta como ilegível nas capturas.
 const FAINT_CONTRAST: f32 = 1.6;
 
+/// Contraste mínimo entre letra e fundo (4,5:1, o piso da WCAG para texto comum).
+const MIN_CONTRAST: f32 = 4.5;
+/// Texto esmaecido, como as sugestões do PSReadLine, continua mais discreto.
+const MIN_CONTRAST_DIM: f32 = 3.0;
+
+/// Blocos, linhas e setas do Powerline são desenho: mudar a cor criaria emendas.
+fn is_drawing(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{259F}' | '\u{E0B0}'..='\u{E0D7}' | '\u{1FB00}'..='\u{1FBFF}')
+}
+
 struct RectPipeline {
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
@@ -526,7 +536,9 @@ impl Renderer {
         let mut faint = Vec::new();
         for indexed in content.display_iter {
             let c = indexed.cell.c;
-            if c.is_whitespace() || c == '\0' || indexed.cell.flags.contains(Flags::HIDDEN) {
+            let hidden =
+                indexed.cell.flags.contains(Flags::HIDDEN) || indexed.cell.fg == indexed.cell.bg;
+            if c.is_whitespace() || c == '\0' || hidden {
                 continue;
             }
             let row = (indexed.point.line.0 + offset) as usize;
@@ -626,6 +638,13 @@ impl Renderer {
             }
             if cell.flags.contains(Flags::HIDDEN) {
                 fg = bg;
+            }
+            // Branco no tema claro, cinza-escuro no escuro: sem isto, o que o
+            // PSReadLine pinta com essas cores parece não ter sido digitado.
+            // Letra e fundo pedidos com a mesma cor são texto escondido de propósito.
+            if cell.fg != cell.bg && !is_drawing(cell.c) {
+                let dim = cell.flags.contains(Flags::DIM);
+                fg = fg.legible_on(bg, if dim { MIN_CONTRAST_DIM } else { MIN_CONTRAST });
             }
             if bg != default_bg {
                 under.push(Rect {
