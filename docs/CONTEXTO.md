@@ -1,0 +1,78 @@
+# DogTerm: contexto para o projeto novo
+
+## O que é
+
+O DogTerm é um terminal moderno para Windows (como Warp e Ghostty), irmão do Dog Browser e com os mesmos temas. Repositório: https://github.com/mtgr18977/DogTerm. Plano completo (documento): https://claude.ai/artifact/K2oVGJ5CGuuGJXM8CuGFoZ. Uma cópia do plano está em `docs/PLANO.md` no repositório.
+
+Eu (Paulo) escrevo em português, então responda em português.
+
+## Estado atual (23/12/2026)
+
+- Branch em uso: `claude/project-thread-lo7rh3`. É o branch padrão do repo e ainda não existe `main`. Todo o trabalho foi enviado direto nele. O último commit é `b09f34c`, com o CI verde.
+- A fase 0 está pronta e o começo da 1a também: janela, renderização na GPU, ConPTY, cores 24 bits e 256, negrito, itálico, sublinhado, seleção com o mouse, copiar e colar, rolagem e temas.
+- As Farejadas (parte A) estão prontas: uma árvore de sessões na barra lateral, no lugar das abas.
+
+## Stack
+
+| Camada | Escolha |
+| --- | --- |
+| Linguagem | Rust (edição 2024) |
+| Janela | winit 0.30 |
+| GPU | wgpu 30 (DX12 no Windows) |
+| Texto | glyphon 0.12 / cosmic-text 0.19; fonte padrão Cascadia Mono, depois Consolas |
+| Emulação VT e ConPTY | alacritty_terminal 0.26 (o módulo `tty` dele faz o ConPTY) |
+| Configuração | TOML em `%APPDATA%\DogTerm\config.toml` |
+
+## Arquivos
+
+| Arquivo | Papel |
+| --- | --- |
+| `src/main.rs` | Janela, eventos, atalhos e Farejadas na interface |
+| `src/terminal.rs` | Sessão (ConPTY + alacritty_terminal) e integração com o shell |
+| `src/renderer.rs` | Desenho (retângulos + texto), barra lateral e capturas de tela |
+| `src/farejadas.rs` | Árvore de sessões, nomes, salvar e reabrir |
+| `src/osc.rs` | Lê a pasta atual que o shell anuncia (OSC 7 e OSC 9;9) |
+| `src/input.rs` | Teclas → sequências VT (função `translate`, testável) |
+| `src/theme.rs` | Claro e escuro + 6 acentos do Dog Browser |
+| `src/config.rs` | Configuração |
+
+## Decisões já tomadas
+
+- Stack em Rust, aceita quando eu disse "vamos implementar".
+- O nome é DogTerm.
+- Farejadas: escolhi a opção C. Na parte A, as sessões formam uma árvore no lugar das abas, e isso já está feito. Na parte B, cada comando vira uma folha dentro da sua sessão. A parte B depende dos blocos estilo Warp (OSC 133) da fase 2.
+- Uma sessão nova filha herda a pasta da mãe. O DogTerm ensina o PowerShell (embrulha o `prompt`), o cmd (variável `PROMPT`) e o bash (`PROMPT_COMMAND`) a anunciar a pasta.
+- A árvore é salva em `%APPDATA%\DogTerm\farejadas.toml` e reaberta ao iniciar (`restaurar = false` desliga).
+
+## Atalhos
+
+| Atalho | Ação |
+| --- | --- |
+| Ctrl+Shift+T | Nova farejada filha, na mesma pasta |
+| Ctrl+Shift+N | Nova farejada raiz |
+| Ctrl+Shift+W ou clique do meio | Fechar a farejada |
+| Ctrl+Tab / Ctrl+Shift+Tab | Próxima / anterior |
+| Ctrl+Shift+B | Mostrar ou esconder a barra |
+| Ctrl+Shift+C / V, clique direito | Copiar / colar |
+| Ctrl+= / Ctrl+- | Tamanho da fonte |
+| Shift+PageUp/PageDown, roda do mouse | Rolar o histórico |
+
+## Como testar
+
+- No Windows: baixe o artefato `DogTerm-windows-x64` da última execução do CI (aba Actions do repo), ou rode `cargo run --release`.
+- O CI (`.github/workflows/ci.yml`, em `windows-latest`) roda fmt, testes (18), build release, capturas e clippy, nessa ordem. As capturas vêm de `dogterm.exe --screenshot x.png [--command "..."] [--demo-farejadas] [--modo claro|escuro] [--acento ...]`, que também grava `x.txt` com o texto da tela. As PNGs saem em base64 no log do job, porque o container do Claude não consegue baixar artefatos.
+- No Linux (container do Claude): instale `mesa-vulkan-drivers libvulkan1 libegl1 libxkbcommon-x11-0` e use `xvfb-run -a target/debug/dogterm --screenshot ...`. O `xdotool type` serve para simular digitação.
+
+## Problema em aberto: letras que somem ao digitar
+
+Relatei que "o bloco de escrita come algumas letras". O que já foi feito:
+- No Linux não se reproduz: frases digitadas pelo xdotool e linhas com várias cores (como o realce do PowerShell) aparecem inteiras.
+- Bug corrigido (`b09f34c`): no Windows, tecla morta seguida de espaço (~ ^ ´ ` no ABNT2) perdia o acento.
+- Ainda falta: eu mandar um print com o que digitei e o que apareceu, e dizer a escala da tela do Windows (100%, 125%...). Suspeitas: escala acima de 100% (largura de célula fracionária), redesenho do PSReadLine através do ConPTY, ou outra tecla do ABNT2.
+
+## Próximos passos
+
+1. Resolver o bug das letras com o meu exemplo.
+2. Fase 1b: painéis divididos, perfis (PowerShell, CMD, WSL, Git Bash, SSH), Mica, tela de preferências, instalador MSIX.
+3. Fase 2: blocos estilo Warp (OSC 133) e Farejadas parte B (comandos como folhas).
+4. Considerar criar um branch `main` e passar a usar pull requests.
