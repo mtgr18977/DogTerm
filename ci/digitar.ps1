@@ -21,7 +21,6 @@ public static class Teclado {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadKeyboardLayoutW(string id, uint flags);
     [DllImport("user32.dll")] static extern short VkKeyScanExW(char c, IntPtr layout);
     [DllImport("user32.dll")] static extern uint MapVirtualKeyExW(uint code, uint type, IntPtr layout);
-    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr w, uint msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out RECT r);
@@ -30,11 +29,10 @@ public static class Teclado {
 
     static IntPtr abnt2;
 
-    // Português (Brasil) ABNT2.
+    // Português (Brasil) ABNT2. O DogTerm ativa o layout na própria thread (--teclado);
+    // pedir de fora, com WM_INPUTLANGCHANGEREQUEST, trava a janela no CI.
     public static string Abnt2(IntPtr w) {
-        abnt2 = LoadKeyboardLayoutW("00010416", 1);
-        PostMessageW(w, 0x0050, IntPtr.Zero, abnt2); // WM_INPUTLANGCHANGEREQUEST
-        Thread.Sleep(300);
+        abnt2 = LoadKeyboardLayoutW("00010416", 0);
         return GetKeyboardLayout(GetWindowThreadProcessId(w, IntPtr.Zero)).ToString("X");
     }
 
@@ -116,7 +114,7 @@ function Mostra-Pilhas($p) {
 $falhas = 0
 foreach ($c in $casos) {
   $png = Join-Path $PWD "$Saida/$($c.nome).png"
-  $argv = @("--modo", $c.modo, "--escala", $c.escala, "--delay", "13000", "--screenshot", "`"$png`"")
+  $argv = @("--modo", $c.modo, "--escala", $c.escala, "--teclado", "00010416", "--delay", "13000", "--screenshot", "`"$png`"")
   if ($c.cmd) { $argv += @("--command", "`"$($c.cmd)`"") }
   $p = Start-Process -FilePath $Exe -PassThru -ArgumentList $argv
   Start-Sleep 6
@@ -125,12 +123,11 @@ foreach ($c in $casos) {
   [void][Teclado]::SetForegroundWindow($w)
   if (-not (Confere-Resposta $p "ao receber o foco")) { $p.Kill(); exit 1 }
   $layout = [Teclado]::Abnt2($w)
+  if ($layout -notlike "*0416") { Write-Host "::error::$($c.nome): o teclado não é o ABNT2 ($layout)"; $falhas++ }
   $foco = [Teclado]::GetForegroundWindow() -eq $w
-  if (-not (Confere-Resposta $p "ao trocar o teclado para ABNT2")) { $p.Kill(); exit 1 }
   [Teclado]::Digita($frase, $c.pausa)
   if (-not (Confere-Resposta $p "ao digitar")) { $p.Kill(); exit 1 }
   Start-Sleep -Milliseconds 800
-  if ($env:DIAGNOSTICO) { Mostra-Pilhas $p }
 
   # O que está mesmo na tela, para comparar com a captura feita pelo DogTerm.
   $r = New-Object Teclado+RECT
